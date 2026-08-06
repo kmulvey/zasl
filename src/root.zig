@@ -1,9 +1,14 @@
 const std = @import("std");
 const types = @import("types.zig");
 const registry = @import("registry.zig");
-const Client = @import("Client.zig").Client;
-const Server = @import("Server.zig").Server;
-const Credential = types.Credential;
+pub const Client = @import("Client.zig").Client;
+pub const Server = @import("Server.zig").Server;
+pub const Credential = types.Credential;
+pub const ServerOptions = types.ServerOptions;
+pub const ClientOptions = types.ClientOptions;
+pub const ServerStepResult = types.ServerStepResult;
+pub const ClientStepResult = types.ClientStepResult;
+pub const LookupFn = types.LookupFn;
 const test_helpers = @import("test_helpers.zig");
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
