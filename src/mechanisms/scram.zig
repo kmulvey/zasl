@@ -285,6 +285,260 @@ pub const ScramSha256Client = struct {
     }
 };
 
+// --- Server ----------------------------------------------------------------
+
+pub const ScramSha256Server = struct {
+    options: types.ServerOptions,
+    state: union(enum) {
+        expecting_client_first: void,
+        expecting_client_final: ServerAwaitingClientFinal,
+        done: void,
+    },
+
+    pub fn init(options: types.ServerOptions) ScramSha256Server {
+        return .{
+            .options = options,
+            .state = .{ .expecting_client_first = {} },
+        };
+    }
+
+    /// Frees heap state (nonces, message copies, username/authzid) allocated
+    /// by this server. Safe in any state.
+    pub fn deinit(self: *ScramSha256Server, allocator: std.mem.Allocator) void {
+        switch (self.state) {
+            .expecting_client_final => |s| {
+                allocator.free(s.client_nonce);
+                allocator.free(s.server_nonce);
+                allocator.free(s.client_first_bare);
+                allocator.free(s.server_first_msg);
+                allocator.free(s.gs2_header);
+                allocator.free(s.username);
+                if (s.authzid) |az| allocator.free(az);
+            },
+            else => {},
+        }
+    }
+
+    pub fn step(
+        self: *ScramSha256Server,
+        allocator: std.mem.Allocator,
+        input: []const u8,
+        lookup_fn: types.LookupFn,
+    ) !types.ServerStepResult {
+        if (input.len > self.options.max_token_size) return error.TokenTooLarge;
+
+        switch (self.state) {
+            .expecting_client_first => return self.stepClientFirst(allocator, input, lookup_fn),
+            .expecting_client_final => |s| return self.stepClientFinal(s, allocator, input),
+            .done => return error.InvalidState,
+        }
+    }
+
+    fn stepClientFirst(
+        self: *ScramSha256Server,
+        allocator: std.mem.Allocator,
+        input: []const u8,
+        lookup_fn: types.LookupFn,
+    ) !types.ServerStepResult {
+        var comma_count: usize = 0;
+        var second_comma: ?usize = null;
+        for (input, 0..) |ch, i| {
+            if (ch == ',') {
+                comma_count += 1;
+                if (comma_count == 2) {
+                    second_comma = i;
+                    break;
+                }
+            }
+        }
+        const idx2 = second_comma orelse return .{ .failure = .{ .reason = "malformed_token" } };
+        const gs2_header = input[0 .. idx2 + 1];
+        const bare = input[idx2 + 1 ..];
+
+        // v1: no channel binding — only accept gs2 flag 'n' (RFC 5802 §7).
+        if (gs2_header.len < 3 or gs2_header[0] != 'n') {
+            return .{ .failure = .{ .reason = "unsupported_channel_binding" } };
+        }
+        var gs2_authzid: ?[]const u8 = null;
+        if (std.mem.startsWith(u8, gs2_header, "n,a=")) {
+            gs2_authzid = gs2_header[4 .. gs2_header.len - 1];
+        } else if (!std.mem.eql(u8, gs2_header, "n,,")) {
+            return .{ .failure = .{ .reason = "malformed_token" } };
+        }
+
+        var username: ?[]const u8 = null;
+        var client_nonce: ?[]const u8 = null;
+        var it = std.mem.splitScalar(u8, bare, ',');
+        while (it.next()) |field| {
+            if (std.mem.startsWith(u8, field, "m=")) {
+                return .{ .failure = .{ .reason = "unsupported_extension" } };
+            } else if (std.mem.startsWith(u8, field, "n=")) {
+                username = field[2..];
+            } else if (std.mem.startsWith(u8, field, "r=")) {
+                client_nonce = field[2..];
+            } else if (field.len == 0) {
+                return .{ .failure = .{ .reason = "malformed_token" } };
+            }
+        }
+        const user_raw = username orelse return .{ .failure = .{ .reason = "malformed_token" } };
+        const nonce_raw = client_nonce orelse return .{ .failure = .{ .reason = "malformed_token" } };
+        if (nonce_raw.len == 0) return .{ .failure = .{ .reason = "malformed_token" } };
+
+        const user = unescapeSaslName(allocator, user_raw) catch
+            return .{ .failure = .{ .reason = "malformed_token" } };
+        errdefer allocator.free(user);
+        const authzid = if (gs2_authzid) |az|
+            (unescapeSaslName(allocator, az) catch return .{ .failure = .{ .reason = "malformed_token" } })
+        else
+            null;
+        errdefer if (authzid) |az| allocator.free(az);
+
+        const cred = (try lookup_fn(allocator, "SCRAM-SHA-256", user)) orelse {
+            return .{ .failure = .{ .reason = "user_not_found" } };
+        };
+        defer {
+            switch (cred) {
+                .scram_sha256 => |c| allocator.free(c.salt),
+                .plain => |p| allocator.free(p.expected_password),
+                .external => |e| allocator.free(e.authorized_id),
+            }
+        }
+        const c = switch (cred) {
+            .scram_sha256 => |cc| cc,
+            else => return .{ .failure = .{ .reason = "mechanism_mismatch" } },
+        };
+
+        const server_nonce = try genNonce(self.options.random, allocator);
+        errdefer allocator.free(server_nonce);
+
+        const combined = try std.fmt.allocPrint(allocator, "{s}{s}", .{ nonce_raw, server_nonce });
+        errdefer allocator.free(combined);
+
+        const salt_b64_len = std.base64.standard.Encoder.calcSize(c.salt.len);
+        const salt_b64 = try allocator.alloc(u8, salt_b64_len);
+        errdefer allocator.free(salt_b64);
+        _ = std.base64.standard.Encoder.encode(salt_b64, c.salt);
+
+        const server_first = try std.fmt.allocPrint(allocator, "r={s},s={s},i={d}", .{ combined, salt_b64, c.iterations });
+        errdefer allocator.free(server_first);
+
+        // State keeps its own copy; the returned challenge is owned by the caller.
+        const server_first_copy = try allocator.dupe(u8, server_first);
+        errdefer allocator.free(server_first_copy);
+
+        const bare_copy = try allocator.dupe(u8, bare);
+        errdefer allocator.free(bare_copy);
+        const gs2_copy = try allocator.dupe(u8, gs2_header);
+        errdefer allocator.free(gs2_copy);
+        const nonce_copy = try allocator.dupe(u8, nonce_raw);
+        errdefer allocator.free(nonce_copy);
+
+        self.state = .{ .expecting_client_final = .{
+            .client_nonce = nonce_copy,
+            .server_nonce = server_nonce,
+            .stored_key = c.stored_key,
+            .server_key = c.server_key,
+            .client_first_bare = bare_copy,
+            .server_first_msg = server_first_copy,
+            .gs2_header = gs2_copy,
+            .username = user,
+            .authzid = authzid,
+        } };
+        allocator.free(combined);
+        allocator.free(salt_b64);
+        return .{ .challenge = server_first };
+    }
+
+    fn stepClientFinal(
+        self: *ScramSha256Server,
+        s: ServerAwaitingClientFinal,
+        allocator: std.mem.Allocator,
+        input: []const u8,
+    ) !types.ServerStepResult {
+        const p_idx = std.mem.indexOf(u8, input, ",p=") orelse
+            return .{ .failure = .{ .reason = "malformed_client_final" } };
+        const without_proof = input[0..p_idx];
+        const proof_b64 = input[p_idx + 3 ..];
+
+        var c_val: ?[]const u8 = null;
+        var r_val: ?[]const u8 = null;
+        var it = std.mem.splitScalar(u8, without_proof, ',');
+        while (it.next()) |field| {
+            if (std.mem.startsWith(u8, field, "c=")) {
+                c_val = field[2..];
+            } else if (std.mem.startsWith(u8, field, "r=")) {
+                r_val = field[2..];
+            } else if (field.len == 0) {
+                return .{ .failure = .{ .reason = "malformed_client_final" } };
+            }
+        }
+        const c = c_val orelse return .{ .failure = .{ .reason = "malformed_client_final" } };
+        const r = r_val orelse return .{ .failure = .{ .reason = "malformed_client_final" } };
+
+        const combined = try std.fmt.allocPrint(allocator, "{s}{s}", .{ s.client_nonce, s.server_nonce });
+        defer allocator.free(combined);
+        if (!std.mem.eql(u8, r, combined)) return .{ .failure = .{ .reason = "nonce_mismatch" } };
+
+        const c_len = std.base64.standard.Decoder.calcSizeForSlice(c) catch
+            return .{ .failure = .{ .reason = "malformed_client_final" } };
+        const c_decoded = try allocator.alloc(u8, c_len);
+        defer allocator.free(c_decoded);
+        std.base64.standard.Decoder.decode(c_decoded, c) catch
+            return .{ .failure = .{ .reason = "malformed_client_final" } };
+        if (!std.mem.eql(u8, c_decoded, s.gs2_header)) {
+            return .{ .failure = .{ .reason = "channel_binding_mismatch" } };
+        }
+
+        const auth_message = try std.fmt.allocPrint(allocator, "{s},{s},{s}", .{ s.client_first_bare, s.server_first_msg, without_proof });
+        defer allocator.free(auth_message);
+
+        const p_len = std.base64.standard.Decoder.calcSizeForSlice(proof_b64) catch
+            return .{ .failure = .{ .reason = "malformed_client_final" } };
+        if (p_len != 32) return .{ .failure = .{ .reason = "malformed_client_final" } };
+        const proof = try allocator.alloc(u8, 32);
+        defer allocator.free(proof);
+        std.base64.standard.Decoder.decode(proof, proof_b64) catch
+            return .{ .failure = .{ .reason = "malformed_client_final" } };
+
+        var client_signature: [32]u8 = undefined;
+        HmacSha256.create(&client_signature, auth_message, &s.stored_key);
+        var client_key: [32]u8 = undefined;
+        for (proof, client_signature, 0..) |pr, cs, i| client_key[i] = pr ^ cs;
+        var computed_stored: [32]u8 = undefined;
+        Sha256.hash(&client_key, &computed_stored, .{});
+        if (!std.crypto.timing_safe.eql([32]u8, computed_stored, s.stored_key)) {
+            return .{ .failure = .{ .reason = "invalid_proof" } };
+        }
+
+        var server_signature: [32]u8 = undefined;
+        HmacSha256.create(&server_signature, auth_message, &s.server_key);
+        const sig_b64_len = std.base64.standard.Encoder.calcSize(32);
+        const sig_b64 = try allocator.alloc(u8, sig_b64_len);
+        errdefer allocator.free(sig_b64);
+        _ = std.base64.standard.Encoder.encode(sig_b64, &server_signature);
+
+        const identity = try allocator.dupe(u8, s.username);
+        errdefer allocator.free(identity);
+        const authzid_copy = if (s.authzid) |az| try allocator.dupe(u8, az) else null;
+
+        const old = s;
+        self.state = .{ .done = {} };
+        allocator.free(old.client_nonce);
+        allocator.free(old.server_nonce);
+        allocator.free(old.client_first_bare);
+        allocator.free(old.server_first_msg);
+        allocator.free(old.gs2_header);
+        allocator.free(old.username);
+        if (old.authzid) |az| allocator.free(az);
+
+        return .{ .success = .{
+            .token = sig_b64,
+            .identity = identity,
+            .authzid = authzid_copy,
+        } };
+    }
+};
+
 // --- Tests -----------------------------------------------------------------
 
 const testing = std.testing;
@@ -372,6 +626,95 @@ test "SCRAM-SHA-256 client rejects server nonce mismatch" {
     }
 }
 
+test "SCRAM-SHA-256 server issues challenge with credential salt" {
+    const allocator = testing.allocator;
+    var server = ScramSha256Server.init(.{ .random = testPrng(22) });
+    defer server.deinit(allocator);
+
+    const MockDB = struct {
+        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
+            _ = mech;
+            if (std.mem.eql(u8, username, "user")) {
+                const salt = try alloc_.dupe(u8, &GOLDEN.salt);
+                return types.Credential{ .scram_sha256 = .{
+                    .stored_key = GOLDEN.stored_key,
+                    .server_key = GOLDEN.server_key,
+                    .salt = salt,
+                    .iterations = GOLDEN.iterations,
+                } };
+            }
+            return null;
+        }
+    };
+
+    const result = try server.step(allocator, GOLDEN.client_first, MockDB.lookup);
+    switch (result) {
+        .challenge => |challenge| {
+            defer allocator.free(challenge);
+            try testing.expect(std.mem.startsWith(u8, challenge, "r=fyko+d2lbbFgONRv9qkxdawL"));
+            try testing.expect(std.mem.endsWith(u8, challenge, ",s=QSXCR+Q6sek8bf92,i=4096"));
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "SCRAM-SHA-256 server verifies golden client-final and returns signature" {
+    const allocator = testing.allocator;
+    var server = ScramSha256Server{
+        .options = .{ .random = testPrng(23) },
+        .state = .{ .expecting_client_final = .{
+            .client_nonce = try allocator.dupe(u8, "fyko+d2lbbFgONRv9qkxdawL"),
+            .server_nonce = try allocator.dupe(u8, "3rfcNHYJY1ZVvWVs7j"),
+            .stored_key = GOLDEN.stored_key,
+            .server_key = GOLDEN.server_key,
+            .client_first_bare = try allocator.dupe(u8, "n=user,r=fyko+d2lbbFgONRv9qkxdawL"),
+            .server_first_msg = try allocator.dupe(u8, GOLDEN.server_first),
+            .gs2_header = try allocator.dupe(u8, "n,,"),
+            .username = try allocator.dupe(u8, "user"),
+            .authzid = null,
+        } },
+    };
+    defer server.deinit(allocator);
+
+    const result = try server.step(allocator, GOLDEN.client_final, dummyLookup);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            defer if (res.authzid) |az| allocator.free(az);
+            defer if (res.token) |tok| allocator.free(tok);
+            try testing.expectEqualStrings("user", res.identity);
+            try testing.expectEqualStrings("XKW6VuW1FANROQabnJBz1KaeCnQL/HZByQtX/iU+o30=", res.token.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "SCRAM-SHA-256 server rejects invalid proof" {
+    const allocator = testing.allocator;
+    var server = ScramSha256Server{
+        .options = .{ .random = testPrng(24) },
+        .state = .{ .expecting_client_final = .{
+            .client_nonce = try allocator.dupe(u8, "fyko+d2lbbFgONRv9qkxdawL"),
+            .server_nonce = try allocator.dupe(u8, "3rfcNHYJY1ZVvWVs7j"),
+            .stored_key = GOLDEN.stored_key,
+            .server_key = GOLDEN.server_key,
+            .client_first_bare = try allocator.dupe(u8, "n=user,r=fyko+d2lbbFgONRv9qkxdawL"),
+            .server_first_msg = try allocator.dupe(u8, GOLDEN.server_first),
+            .gs2_header = try allocator.dupe(u8, "n,,"),
+            .username = try allocator.dupe(u8, "user"),
+            .authzid = null,
+        } },
+    };
+    defer server.deinit(allocator);
+
+    const bad = "c=biws,r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const result = try server.step(allocator, bad, dummyLookup);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("invalid_proof", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
 test "SCRAM-SHA-256 saslname escaping roundtrip" {
     const allocator = testing.allocator;
     const e = try escapeSaslName(allocator, "alice,=bob");
@@ -381,37 +724,3 @@ test "SCRAM-SHA-256 saslname escaping roundtrip" {
     defer allocator.free(u);
     try testing.expectEqualStrings("alice,=bob", u);
 }
-
-
-// --- Server (stub; full implementation added in Task 7) ---
-
-pub const ScramSha256Server = struct {
-    options: types.ServerOptions,
-    state: union(enum) {
-        expecting_client_first: void,
-        expecting_client_final: void,
-        done: void,
-    },
-
-    pub fn init(options: types.ServerOptions) ScramSha256Server {
-        return .{ .options = options, .state = .{ .expecting_client_first = {} } };
-    }
-
-    pub fn deinit(self: *ScramSha256Server, allocator: std.mem.Allocator) void {
-        _ = self;
-        _ = allocator;
-    }
-
-    pub fn step(
-        self: *ScramSha256Server,
-        allocator: std.mem.Allocator,
-        input: []const u8,
-        lookup_fn: types.LookupFn,
-    ) !types.ServerStepResult {
-        _ = self;
-        _ = allocator;
-        _ = input;
-        _ = lookup_fn;
-        return error.AuthenticationFailed;
-    }
-};
