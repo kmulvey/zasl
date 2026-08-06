@@ -21,6 +21,11 @@ pub const ServerOptions = struct {
     max_token_size: usize = errors_mod.DEFAULT_MAX_TOKEN_SIZE,
     random: std.Random,
 };
+/// Client configuration. random is REQUIRED (same reason as ServerOptions).
+///
+/// Note: for the EXTERNAL mechanism, username and password are ignored —
+/// the identity comes from the transport layer (TLS client cert). They are
+/// still required fields so a single ClientOptions type serves all mechanisms.
 pub const ClientOptions = struct {
     username: []const u8,
     password: []const u8,
