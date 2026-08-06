@@ -49,8 +49,8 @@ fn genNonce(random: std.Random, allocator: std.mem.Allocator) ![]const u8 {
     random.bytes(&raw);
     const nonce = try allocator.alloc(u8, 24);
     errdefer allocator.free(nonce);
-    _ = std.base64.standard.Encoder.encode(nonce, &raw);
-    return nonce;
+    const written = std.base64.standard.Encoder.encode(nonce, &raw);
+    return written;
 }
 
 const ClientAwaitingServerFirst = struct {
@@ -418,9 +418,9 @@ pub const ScramSha256Server = struct {
         const salt_b64_len = std.base64.standard.Encoder.calcSize(c.salt.len);
         const salt_b64 = try allocator.alloc(u8, salt_b64_len);
         errdefer allocator.free(salt_b64);
-        _ = std.base64.standard.Encoder.encode(salt_b64, c.salt);
+        const salt_written = std.base64.standard.Encoder.encode(salt_b64, c.salt);
 
-        const server_first = try std.fmt.allocPrint(allocator, "r={s},s={s},i={d}", .{ combined, salt_b64, c.iterations });
+        const server_first = try std.fmt.allocPrint(allocator, "r={s},s={s},i={d}", .{ combined, salt_written, c.iterations });
         errdefer allocator.free(server_first);
 
         // State keeps its own copy; the returned challenge is owned by the caller.
@@ -519,7 +519,7 @@ pub const ScramSha256Server = struct {
         const sig_b64_len = std.base64.standard.Encoder.calcSize(32);
         const sig_b64 = try allocator.alloc(u8, sig_b64_len);
         errdefer allocator.free(sig_b64);
-        _ = std.base64.standard.Encoder.encode(sig_b64, &server_signature);
+        const sig_written = std.base64.standard.Encoder.encode(sig_b64, &server_signature);
 
         const identity = try allocator.dupe(u8, s.username);
         errdefer allocator.free(identity);
@@ -536,7 +536,7 @@ pub const ScramSha256Server = struct {
         if (old.authzid) |az| allocator.free(az);
 
         return .{ .success = .{
-            .token = sig_b64,
+            .token = sig_written,
             .identity = identity,
             .authzid = authzid_copy,
         } };
