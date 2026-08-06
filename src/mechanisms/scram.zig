@@ -25,12 +25,13 @@ fn unescapeSaslName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 
     errdefer out.deinit(allocator);
     var i: usize = 0;
     while (i < name.len) {
-        if (name[i] == '=' and i + 2 < name.len) {
-            const val = std.fmt.parseInt(u8, name[i + 1 .. i + 3], 16) catch {
-                try out.append(allocator, name[i]);
-                i += 1;
-                continue;
-            };
+        if (name[i] == '=') {
+            // RFC 5802 §5.1: only =2C and =3D are legal escapes; anything
+            // else (including a bare or truncated '=') MUST fail.
+            if (i + 2 >= name.len) return error.InvalidSaslName;
+            const val = std.fmt.parseInt(u8, name[i + 1 .. i + 3], 16) catch
+                return error.InvalidSaslName;
+            if (val != 0x2C and val != 0x3D) return error.InvalidSaslName;
             try out.append(allocator, val);
             i += 3;
         } else {
@@ -468,6 +469,9 @@ pub const ScramSha256Server = struct {
                 c_val = field[2..];
             } else if (std.mem.startsWith(u8, field, "r=")) {
                 r_val = field[2..];
+            } else if (std.mem.startsWith(u8, field, "m=")) {
+                // RFC 5802 §5.1: m= in any message MUST cause authentication failure.
+                return .{ .failure = .{ .reason = "unsupported_extension" } };
             } else if (field.len == 0) {
                 return .{ .failure = .{ .reason = "malformed_client_final" } };
             }
