@@ -87,6 +87,7 @@ pub const PlainServer = struct {
             .plain => |p| {
                 if (passwordsEqual(p.expected_password, password)) {
                     const identity_copy = try allocator.dupe(u8, authnid);
+                    errdefer allocator.free(identity_copy);
                     const authzid_copy = if (authzid_raw.len > 0)
                         try allocator.dupe(u8, authzid_raw)
                     else
