@@ -1,12 +1,116 @@
 const std = @import("std");
-const registry = @import("registry.zig");
 const types = @import("types.zig");
-const plain = @import("mechanisms/plain.zig");
-const external = @import("mechanisms/external.zig");
+const registry = @import("registry.zig");
+const Client = @import("Client.zig").Client;
+const Server = @import("Server.zig").Server;
+const Credential = types.Credential;
+const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
+const Sha256 = std.crypto.hash.sha2.Sha256;
 
 test "anchor: analyze library modules so their unit tests run" {
     _ = std.testing.refAllDecls(@import("registry.zig"));
     _ = std.testing.refAllDecls(@import("types.zig"));
+    _ = std.testing.refAllDecls(@import("Client.zig"));
+    _ = std.testing.refAllDecls(@import("Server.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/plain.zig"));
+    _ = std.testing.refAllDecls(@import("mechanisms/scram.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/external.zig"));
+}
+fn testPrng(seed: u64) std.Random {
+    var prng = std.Random.DefaultPrng.init(seed);
+    return prng.random();
+}
+
+test "Client.init and Server.init reject unsupported mechanism" {
+    const testing = std.testing;
+    try testing.expectError(error.UnsupportedMechanism, Client.init("DIGEST-MD5", .{
+        .username = "a",
+        .password = "b",
+        .random = testPrng(30),
+    }));
+    try testing.expectError(error.UnsupportedMechanism, Server.init("DIGEST-MD5", .{
+        .random = testPrng(31),
+    }));
+}
+
+test "PLAIN end-to-end through tagged unions" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    var client = try Client.init("PLAIN", .{
+        .username = "alice",
+        .password = "secret123",
+        .authzid = "admin",
+        .random = testPrng(32),
+    });
+    defer client.deinit(allocator);
+
+    var server = try Server.init("PLAIN", .{
+        .random = testPrng(33),
+    });
+    defer server.deinit(allocator);
+
+    const client_token = try client.first(allocator);
+    defer allocator.free(client_token);
+
+    const MockDB = struct {
+        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, user: []const u8) anyerror!?Credential {
+            if (std.mem.eql(u8, mech, "PLAIN") and std.mem.eql(u8, user, "alice")) {
+                const pw = try alloc_.dupe(u8, "secret123");
+                return Credential{ .plain = .{ .expected_password = pw } };
+            }
+            return null;
+        }
+    };
+
+    const result = try server.step(allocator, client_token, MockDB.lookup);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            defer if (res.authzid) |az| allocator.free(az);
+            try testing.expectEqualStrings("alice", res.identity);
+            try testing.expectEqualStrings("admin", res.authzid.?);
+        },
+        else => return error.TestFailed,
+    }
+}
+
+test "EXTERNAL end-to-end through tagged unions" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    var client = try Client.init("EXTERNAL", .{
+        .username = "ignored",
+        .password = "ignored",
+        .random = testPrng(36),
+    });
+    defer client.deinit(allocator);
+
+    var server = try Server.init("EXTERNAL", .{
+        .random = testPrng(37),
+    });
+    defer server.deinit(allocator);
+
+    const client_token = try client.first(allocator);
+    defer allocator.free(client_token);
+    try testing.expectEqual(@as(usize, 0), client_token.len);
+
+    const MockDB = struct {
+        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?Credential {
+            if (std.mem.eql(u8, mech, "EXTERNAL") and std.mem.eql(u8, username, "alice")) {
+                const id = try alloc_.dupe(u8, "CN=alice");
+                return Credential{ .external = .{ .authorized_id = id } };
+            }
+            return null;
+        }
+    };
+
+    const result = try server.step(allocator, "alice", MockDB.lookup);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            try testing.expectEqualStrings("CN=alice", res.identity);
+        },
+        else => return error.TestUnexpectedResult,
+    }
 }

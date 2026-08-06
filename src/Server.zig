@@ -1,0 +1,57 @@
+const std = @import("std");
+const types = @import("types.zig");
+const plain = @import("mechanisms/plain.zig");
+const scram = @import("mechanisms/scram.zig");
+const external = @import("mechanisms/external.zig");
+
+/// SASL server context. A tagged union over all supported mechanisms.
+/// Stack-allocated — no heap boxing.
+pub const Server = union(enum) {
+    plain: plain.PlainServer,
+    scram_sha256: scram.ScramSha256Server,
+    external: external.ExternalServer,
+
+    /// Initialize a server for the given mechanism. Returns error.UnsupportedMechanism
+    /// if the mechanism is not recognized.
+    pub fn init(
+        mechanism: []const u8,
+        options: types.ServerOptions,
+    ) error{UnsupportedMechanism}!Server {
+        if (std.mem.eql(u8, mechanism, "PLAIN")) {
+            return .{ .plain = .{ .options = options } };
+        }
+        if (std.mem.eql(u8, mechanism, "SCRAM-SHA-256")) {
+            return .{ .scram_sha256 = scram.ScramSha256Server.init(options) };
+        }
+        if (std.mem.eql(u8, mechanism, "EXTERNAL")) {
+            return .{ .external = .{ .options = options } };
+        }
+        return error.UnsupportedMechanism;
+    }
+
+    /// Process a client token and return the next step.
+    /// For PLAIN and EXTERNAL, this is the only call — no preceding challenge.
+    /// For SCRAM, first call handles client-first, second call handles client-final.
+    pub fn step(
+        self: *Server,
+        allocator: std.mem.Allocator,
+        input: []const u8,
+        lookup_fn: types.LookupFn,
+    ) !types.ServerStepResult {
+        return switch (self.*) {
+            .plain => |*s| s.step(allocator, input, lookup_fn),
+            .scram_sha256 => |*s| s.step(allocator, input, lookup_fn),
+            .external => |*s| s.step(allocator, input, lookup_fn),
+        };
+    }
+
+    /// Frees mechanism-internal heap state (SCRAM nonces/messages). Pass the
+    /// same allocator used for step() calls. PLAIN/EXTERNAL are no-ops.
+    pub fn deinit(self: *Server, allocator: std.mem.Allocator) void {
+        switch (self.*) {
+            .plain => {},
+            .scram_sha256 => |*s| s.deinit(allocator),
+            .external => {},
+        }
+    }
+};
