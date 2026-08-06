@@ -265,9 +265,8 @@ pub const ScramSha256Client = struct {
         const sig_len = std.base64.standard.Decoder.calcSizeForSlice(v_val) catch
             return .{ .failure = .{ .reason = "malformed_server_final" } };
         if (sig_len != 32) return .{ .failure = .{ .reason = "malformed_server_final" } };
-        const sig = try allocator.alloc(u8, 32);
-        defer allocator.free(sig);
-        std.base64.standard.Decoder.decode(sig, v_val) catch
+        var sig: [32]u8 = undefined;
+        _ = std.base64.standard.Decoder.decode(&sig, v_val) catch
             return .{ .failure = .{ .reason = "malformed_server_final" } };
 
         var server_key: [32]u8 = undefined;
@@ -279,7 +278,7 @@ pub const ScramSha256Client = struct {
         self.state = .{ .done = {} };
         allocator.free(old_auth);
 
-        if (!std.crypto.timing_safe.eql([32]u8, expected, sig[0..32].*)) {
+        if (!std.crypto.timing_safe.eql([32]u8, expected, sig)) {
             return .{ .server_signature_mismatch = {} };
         }
         return .{ .success = {} };
