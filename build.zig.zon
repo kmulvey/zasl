@@ -1,0 +1,11 @@
+.{
+    .name = .zasl,
+    .version = "0.1.0",
+    .fingerprint = 0x2cc539b5882724ff,
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

@@ -1,0 +1,26 @@
+const std = @import("std");
+pub const MechanismInfo = struct { name: []const u8, has_initial_client_response: bool };
+pub const PLAIN = "PLAIN";
+pub const SCRAM_SHA_256 = "SCRAM-SHA-256";
+pub const EXTERNAL = "EXTERNAL";
+pub fn getSupportedMechanisms() []const MechanismInfo {
+    return &[_]MechanismInfo{
+        .{ .name = PLAIN, .has_initial_client_response = true },
+        .{ .name = SCRAM_SHA_256, .has_initial_client_response = true },
+        .{ .name = EXTERNAL, .has_initial_client_response = true },
+    };
+}
+pub fn isMechanismSupported(name: []const u8) bool {
+    for (getSupportedMechanisms()) |info| {
+        if (std.mem.eql(u8, info.name, name)) return true;
+    }
+    return false;
+}
+test "registry lists supported mechanisms" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(usize, 3), getSupportedMechanisms().len);
+    try testing.expect(isMechanismSupported(PLAIN));
+    try testing.expect(isMechanismSupported(SCRAM_SHA_256));
+    try testing.expect(isMechanismSupported(EXTERNAL));
+    try testing.expect(!isMechanismSupported("DIGEST-MD5"));
+}
