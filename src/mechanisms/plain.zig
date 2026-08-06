@@ -1,5 +1,6 @@
 const std = @import("std");
 const types = @import("../types.zig");
+const test_helpers = @import("../test_helpers.zig");
 
 pub const PlainClient = struct {
     options: types.ClientOptions,
@@ -108,11 +109,6 @@ pub const PlainServer = struct {
     }
 };
 
-fn testPrng(seed: u64) std.Random {
-    var prng = std.Random.DefaultPrng.init(seed);
-    return prng.random();
-}
-
 const MockDB = struct {
     fn lookup(alloc_: std.mem.Allocator, mech: []const u8, user: []const u8) anyerror!?types.Credential {
         if (std.mem.eql(u8, mech, "PLAIN") and std.mem.eql(u8, user, "alice")) {
@@ -130,7 +126,7 @@ test "PLAIN client token format with authzid" {
         .username = "alice",
         .password = "secret123",
         .authzid = "admin",
-        .random = testPrng(1),
+        .random = test_helpers.testPrng(1),
     } };
     const token = try client.first(allocator);
     defer allocator.free(token);
@@ -143,7 +139,7 @@ test "PLAIN client token format without authzid" {
     var client = PlainClient{ .options = .{
         .username = "alice",
         .password = "secret123",
-        .random = testPrng(2),
+        .random = test_helpers.testPrng(2),
     } };
     const token = try client.first(allocator);
     defer allocator.free(token);
@@ -156,7 +152,7 @@ test "PLAIN client rejects second first()" {
     var client = PlainClient{ .options = .{
         .username = "alice",
         .password = "secret123",
-        .random = testPrng(3),
+        .random = test_helpers.testPrng(3),
     } };
     const token = try client.first(allocator);
     defer allocator.free(token);
@@ -166,7 +162,7 @@ test "PLAIN client rejects second first()" {
 test "PLAIN server success" {
     const testing = std.testing;
     const allocator = testing.allocator;
-    var server = PlainServer{ .options = .{ .random = testPrng(4) } };
+    var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(4) } };
     const result = try server.step(allocator, "admin\x00alice\x00secret123", MockDB.lookup);
     switch (result) {
         .success => |res| {
@@ -182,7 +178,7 @@ test "PLAIN server success" {
 test "PLAIN server invalid password failure" {
     const testing = std.testing;
     const allocator = testing.allocator;
-    var server = PlainServer{ .options = .{ .random = testPrng(5) } };
+    var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(5) } };
     const result = try server.step(allocator, "\x00alice\x00wrong", MockDB.lookup);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("invalid_credentials", f.reason),
@@ -193,7 +189,7 @@ test "PLAIN server invalid password failure" {
 test "PLAIN server malformed token failure" {
     const testing = std.testing;
     const allocator = testing.allocator;
-    var server = PlainServer{ .options = .{ .random = testPrng(6) } };
+    var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(6) } };
     const result = try server.step(allocator, "no-nulls-here", MockDB.lookup);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("malformed_token", f.reason),
@@ -204,7 +200,7 @@ test "PLAIN server malformed token failure" {
 test "PLAIN server unknown user failure" {
     const testing = std.testing;
     const allocator = testing.allocator;
-    var server = PlainServer{ .options = .{ .random = testPrng(7) } };
+    var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(7) } };
     const result = try server.step(allocator, "\x00nobody\x00pw", MockDB.lookup);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("user_not_found", f.reason),
@@ -217,7 +213,7 @@ test "PLAIN server oversized token" {
     const allocator = testing.allocator;
     var server = PlainServer{ .options = .{
         .max_token_size = 16,
-        .random = testPrng(8),
+        .random = test_helpers.testPrng(8),
     } };
     try testing.expectError(error.TokenTooLarge, server.step(allocator, "a\x00b\x00cccccccccccccccccccc", MockDB.lookup));
 }

@@ -1,5 +1,6 @@
 const std = @import("std");
 const types = @import("../types.zig");
+const test_helpers = @import("../test_helpers.zig");
 
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -574,22 +575,10 @@ const GOLDEN = struct {
     const iterations = 4096;
 };
 
-fn testPrng(seed: u64) std.Random {
-    var prng = std.Random.DefaultPrng.init(seed);
-    return prng.random();
-}
-
-fn dummyLookup(allocator: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
-    _ = allocator;
-    _ = mech;
-    _ = username;
-    return null;
-}
-
 test "SCRAM-SHA-256 client produces RFC 5802 example vector (SHA-256)" {
     const allocator = testing.allocator;
     var client = ScramSha256Client{
-        .options = .{ .username = "user", .password = "pencil", .random = testPrng(20) },
+        .options = .{ .username = "user", .password = "pencil", .random = test_helpers.testPrng(20) },
         .state = .{ .awaiting_server_first = .{
             .client_nonce = try allocator.dupe(u8, "fyko+d2lbbFgONRv9qkxdawL"),
             .gs2_header = try allocator.dupe(u8, "n,,"),
@@ -613,7 +602,7 @@ test "SCRAM-SHA-256 client produces RFC 5802 example vector (SHA-256)" {
 test "SCRAM-SHA-256 client rejects server nonce mismatch" {
     const allocator = testing.allocator;
     var client = ScramSha256Client{
-        .options = .{ .username = "user", .password = "pencil", .random = testPrng(21) },
+        .options = .{ .username = "user", .password = "pencil", .random = test_helpers.testPrng(21) },
         .state = .{ .awaiting_server_first = .{
             .client_nonce = try allocator.dupe(u8, "fyko+d2lbbFgONRv9qkxdawL"),
             .gs2_header = try allocator.dupe(u8, "n,,"),
@@ -631,7 +620,7 @@ test "SCRAM-SHA-256 client rejects server nonce mismatch" {
 
 test "SCRAM-SHA-256 server issues challenge with credential salt" {
     const allocator = testing.allocator;
-    var server = ScramSha256Server.init(.{ .random = testPrng(22) });
+    var server = ScramSha256Server.init(.{ .random = test_helpers.testPrng(22) });
     defer server.deinit(allocator);
 
     const MockDB = struct {
@@ -664,7 +653,7 @@ test "SCRAM-SHA-256 server issues challenge with credential salt" {
 test "SCRAM-SHA-256 server verifies golden client-final and returns signature" {
     const allocator = testing.allocator;
     var server = ScramSha256Server{
-        .options = .{ .random = testPrng(23) },
+        .options = .{ .random = test_helpers.testPrng(23) },
         .state = .{ .expecting_client_final = .{
             .client_nonce = try allocator.dupe(u8, "fyko+d2lbbFgONRv9qkxdawL"),
             .server_nonce = try allocator.dupe(u8, "3rfcNHYJY1ZVvWVs7j"),
@@ -679,7 +668,7 @@ test "SCRAM-SHA-256 server verifies golden client-final and returns signature" {
     };
     defer server.deinit(allocator);
 
-    const result = try server.step(allocator, GOLDEN.client_final, dummyLookup);
+    const result = try server.step(allocator, GOLDEN.client_final, test_helpers.dummyLookup);
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
@@ -695,7 +684,7 @@ test "SCRAM-SHA-256 server verifies golden client-final and returns signature" {
 test "SCRAM-SHA-256 server rejects invalid proof" {
     const allocator = testing.allocator;
     var server = ScramSha256Server{
-        .options = .{ .random = testPrng(24) },
+        .options = .{ .random = test_helpers.testPrng(24) },
         .state = .{ .expecting_client_final = .{
             .client_nonce = try allocator.dupe(u8, "fyko+d2lbbFgONRv9qkxdawL"),
             .server_nonce = try allocator.dupe(u8, "3rfcNHYJY1ZVvWVs7j"),
@@ -711,7 +700,7 @@ test "SCRAM-SHA-256 server rejects invalid proof" {
     defer server.deinit(allocator);
 
     const bad = "c=biws,r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    const result = try server.step(allocator, bad, dummyLookup);
+    const result = try server.step(allocator, bad, test_helpers.dummyLookup);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("invalid_proof", f.reason),
         else => return error.TestUnexpectedResult,

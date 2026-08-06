@@ -1,5 +1,6 @@
 const std = @import("std");
 const types = @import("../types.zig");
+const test_helpers = @import("../test_helpers.zig");
 
 pub const ExternalClient = struct {
     options: types.ClientOptions,
@@ -53,18 +54,13 @@ pub const ExternalServer = struct {
     }
 };
 
-fn testPrng(seed: u64) std.Random {
-    var prng = std.Random.DefaultPrng.init(seed);
-    return prng.random();
-}
-
 test "EXTERNAL client first returns empty token" {
     const testing = std.testing;
     const allocator = testing.allocator;
     var client = ExternalClient{ .options = .{
         .username = "x",
         .password = "y",
-        .random = testPrng(9),
+        .random = test_helpers.testPrng(9),
     } };
     const token = try client.first(allocator);
     defer allocator.free(token);
@@ -74,7 +70,7 @@ test "EXTERNAL client first returns empty token" {
 test "EXTERNAL server success" {
     const testing = std.testing;
     const allocator = testing.allocator;
-    var server = ExternalServer{ .options = .{ .random = testPrng(10) } };
+    var server = ExternalServer{ .options = .{ .random = test_helpers.testPrng(10) } };
     const MockDB = struct {
         fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
             _ = mech;
@@ -98,7 +94,7 @@ test "EXTERNAL server success" {
 test "EXTERNAL server unknown user failure" {
     const testing = std.testing;
     const allocator = testing.allocator;
-    var server = ExternalServer{ .options = .{ .random = testPrng(11) } };
+    var server = ExternalServer{ .options = .{ .random = test_helpers.testPrng(11) } };
     const MockDB = struct {
         fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
             _ = alloc_;

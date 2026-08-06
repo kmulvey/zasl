@@ -4,6 +4,7 @@ const registry = @import("registry.zig");
 const Client = @import("Client.zig").Client;
 const Server = @import("Server.zig").Server;
 const Credential = types.Credential;
+const test_helpers = @import("test_helpers.zig");
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
@@ -15,21 +16,17 @@ test "anchor: analyze library modules so their unit tests run" {
     _ = std.testing.refAllDecls(@import("mechanisms/plain.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/scram.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/external.zig"));
+    _ = std.testing.refAllDecls(@import("test_helpers.zig"));
 }
-fn testPrng(seed: u64) std.Random {
-    var prng = std.Random.DefaultPrng.init(seed);
-    return prng.random();
-}
-
 test "Client.init and Server.init reject unsupported mechanism" {
     const testing = std.testing;
     try testing.expectError(error.UnsupportedMechanism, Client.init("DIGEST-MD5", .{
         .username = "a",
         .password = "b",
-        .random = testPrng(30),
+        .random = test_helpers.testPrng(30),
     }));
     try testing.expectError(error.UnsupportedMechanism, Server.init("DIGEST-MD5", .{
-        .random = testPrng(31),
+        .random = test_helpers.testPrng(31),
     }));
 }
 
@@ -41,12 +38,12 @@ test "PLAIN end-to-end through tagged unions" {
         .username = "alice",
         .password = "secret123",
         .authzid = "admin",
-        .random = testPrng(32),
+        .random = test_helpers.testPrng(32),
     });
     defer client.deinit(allocator);
 
     var server = try Server.init("PLAIN", .{
-        .random = testPrng(33),
+        .random = test_helpers.testPrng(33),
     });
     defer server.deinit(allocator);
 
@@ -83,12 +80,12 @@ test "SCRAM-SHA-256 end-to-end through tagged unions with authzid" {
         .username = "alice",
         .password = "s3cret",
         .authzid = "admin",
-        .random = testPrng(34),
+        .random = test_helpers.testPrng(34),
     });
     defer client.deinit(allocator);
 
     var server = try Server.init("SCRAM-SHA-256", .{
-        .random = testPrng(35),
+        .random = test_helpers.testPrng(35),
     });
     defer server.deinit(allocator);
 
@@ -158,12 +155,12 @@ test "EXTERNAL end-to-end through tagged unions" {
     var client = try Client.init("EXTERNAL", .{
         .username = "ignored",
         .password = "ignored",
-        .random = testPrng(36),
+        .random = test_helpers.testPrng(36),
     });
     defer client.deinit(allocator);
 
     var server = try Server.init("EXTERNAL", .{
-        .random = testPrng(37),
+        .random = test_helpers.testPrng(37),
     });
     defer server.deinit(allocator);
 
