@@ -16,6 +16,16 @@ pub fn isMechanismSupported(name: []const u8) bool {
     }
     return false;
 }
+
+/// Return the SASL mechanism name for a Server tagged union.
+/// Useful for logging and mechanism-specific error messages.
+pub fn serverMechanismName(server: anytype) []const u8 {
+    return switch (server) {
+        .plain => PLAIN,
+        .scram_sha256 => SCRAM_SHA_256,
+        .external => EXTERNAL,
+    };
+}
 test "registry lists supported mechanisms" {
     const testing = std.testing;
     try testing.expectEqual(@as(usize, 3), getSupportedMechanisms().len);

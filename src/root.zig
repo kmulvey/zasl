@@ -192,3 +192,16 @@ test "EXTERNAL end-to-end through tagged unions" {
         else => return error.TestUnexpectedResult,
     }
 }
+
+test "mechanismName returns correct strings" {
+    const testing = std.testing;
+
+    var server = try Server.init("PLAIN", .{ .random = test_helpers.testPrng(40) });
+    try testing.expectEqualStrings("PLAIN", registry.serverMechanismName(server));
+
+    server = try Server.init("SCRAM-SHA-256", .{ .random = test_helpers.testPrng(41) });
+    try testing.expectEqualStrings("SCRAM-SHA-256", registry.serverMechanismName(server));
+
+    server = try Server.init("EXTERNAL", .{ .random = test_helpers.testPrng(42) });
+    try testing.expectEqualStrings("EXTERNAL", registry.serverMechanismName(server));
+}
