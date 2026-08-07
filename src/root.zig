@@ -205,6 +205,9 @@ test "mechanismName returns correct strings" {
     server = try Server.init("SCRAM-SHA-256", .{ .random = test_helpers.testPrng(41) });
     try testing.expectEqualStrings("SCRAM-SHA-256", registry.serverMechanismName(server));
 
+    server = try Server.init("SCRAM-SHA-512", .{ .random = test_helpers.testPrng(43) });
+    try testing.expectEqualStrings("SCRAM-SHA-512", registry.serverMechanismName(server));
+
     server = try Server.init("EXTERNAL", .{ .random = test_helpers.testPrng(42) });
     try testing.expectEqualStrings("EXTERNAL", registry.serverMechanismName(server));
 }

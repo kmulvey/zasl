@@ -38,7 +38,9 @@ pub const ExternalServer = struct {
         defer {
             switch (cred) {
                 .external => |e| allocator.free(e.authorized_id),
-                else => {},
+                .plain => |p| allocator.free(p.expected_password),
+                .scram_sha256 => |c| allocator.free(c.salt),
+                .scram_sha512 => |c| allocator.free(c.salt),
             }
         }
 
