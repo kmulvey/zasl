@@ -26,9 +26,10 @@ pub const ExternalServer = struct {
         allocator: std.mem.Allocator,
         input: []const u8,
         lookup_fn: types.LookupFn,
+        ctx: ?*anyopaque,
     ) !types.ServerStepResult {
         const username = if (input.len > 0) input else "anonymous";
-        const cred = (try lookup_fn(allocator, "EXTERNAL", username)) orelse {
+        const cred = (try lookup_fn(ctx, allocator, "EXTERNAL", username)) orelse {
             return types.ServerStepResult{ .failure = .{ .reason = "user_not_found" } };
         };
         defer {
@@ -72,7 +73,7 @@ test "EXTERNAL server success" {
     const allocator = testing.allocator;
     var server = ExternalServer{ .options = .{ .random = test_helpers.testPrng(10) } };
     const MockDB = struct {
-        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
+        fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
             _ = mech;
             if (std.mem.eql(u8, username, "alice")) {
                 const id = try alloc_.dupe(u8, "CN=alice");
@@ -81,7 +82,7 @@ test "EXTERNAL server success" {
             return null;
         }
     };
-    const result = try server.step(allocator, "alice", MockDB.lookup);
+    const result = try server.step(allocator, "alice", MockDB.lookup, null);
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
@@ -96,14 +97,14 @@ test "EXTERNAL server unknown user failure" {
     const allocator = testing.allocator;
     var server = ExternalServer{ .options = .{ .random = test_helpers.testPrng(11) } };
     const MockDB = struct {
-        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
+        fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
             _ = alloc_;
             _ = mech;
             _ = username;
             return null;
         }
     };
-    const result = try server.step(allocator, "nobody", MockDB.lookup);
+    const result = try server.step(allocator, "nobody", MockDB.lookup, null);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("user_not_found", f.reason),
         else => return error.TestUnexpectedResult,

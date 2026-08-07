@@ -56,7 +56,7 @@ test "PLAIN end-to-end through tagged unions" {
     defer allocator.free(client_token);
 
     const MockDB = struct {
-        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, user: []const u8) anyerror!?Credential {
+        fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, user: []const u8) anyerror!?Credential {
             if (std.mem.eql(u8, mech, "PLAIN") and std.mem.eql(u8, user, "alice")) {
                 const pw = try alloc_.dupe(u8, "secret123");
                 return Credential{ .plain = .{ .expected_password = pw } };
@@ -65,7 +65,7 @@ test "PLAIN end-to-end through tagged unions" {
         }
     };
 
-    const result = try server.step(allocator, client_token, MockDB.lookup);
+    const result = try server.step(allocator, client_token, MockDB.lookup, null);
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
@@ -95,7 +95,7 @@ test "SCRAM-SHA-256 end-to-end through tagged unions with authzid" {
     defer server.deinit(allocator);
 
     const MockDB = struct {
-        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?Credential {
+        fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?Credential {
             if (std.mem.eql(u8, mech, "SCRAM-SHA-256") and std.mem.eql(u8, username, "alice")) {
                 var salted: [32]u8 = undefined;
                 try std.crypto.pwhash.pbkdf2(&salted, "s3cret", "saltysalt", 4096, HmacSha256);
@@ -120,7 +120,7 @@ test "SCRAM-SHA-256 end-to-end through tagged unions with authzid" {
     const first = try client.first(allocator);
     defer allocator.free(first);
 
-    const c1 = try server.step(allocator, first, MockDB.lookup);
+    const c1 = try server.step(allocator, first, MockDB.lookup, null);
     const challenge = switch (c1) {
         .challenge => |tok| tok,
         else => return error.TestUnexpectedResult,
@@ -134,7 +134,7 @@ test "SCRAM-SHA-256 end-to-end through tagged unions with authzid" {
     };
     defer allocator.free(final_msg);
 
-    const c3 = try server.step(allocator, final_msg, MockDB.lookup);
+    const c3 = try server.step(allocator, final_msg, MockDB.lookup, null);
     const server_result = switch (c3) {
         .success => |res| res,
         else => return error.TestUnexpectedResult,
@@ -174,7 +174,7 @@ test "EXTERNAL end-to-end through tagged unions" {
     try testing.expectEqual(@as(usize, 0), client_token.len);
 
     const MockDB = struct {
-        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?Credential {
+        fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?Credential {
             if (std.mem.eql(u8, mech, "EXTERNAL") and std.mem.eql(u8, username, "alice")) {
                 const id = try alloc_.dupe(u8, "CN=alice");
                 return Credential{ .external = .{ .authorized_id = id } };
@@ -183,7 +183,7 @@ test "EXTERNAL end-to-end through tagged unions" {
         }
     };
 
-    const result = try server.step(allocator, "alice", MockDB.lookup);
+    const result = try server.step(allocator, "alice", MockDB.lookup, null);
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);

@@ -325,11 +325,12 @@ pub const ScramSha256Server = struct {
         allocator: std.mem.Allocator,
         input: []const u8,
         lookup_fn: types.LookupFn,
+        ctx: ?*anyopaque,
     ) !types.ServerStepResult {
         if (input.len > self.options.max_token_size) return error.TokenTooLarge;
 
         switch (self.state) {
-            .expecting_client_first => return self.stepClientFirst(allocator, input, lookup_fn),
+            .expecting_client_first => return self.stepClientFirst(allocator, input, lookup_fn, ctx),
             .expecting_client_final => |s| return self.stepClientFinal(s, allocator, input),
             .done => return error.InvalidState,
         }
@@ -340,6 +341,7 @@ pub const ScramSha256Server = struct {
         allocator: std.mem.Allocator,
         input: []const u8,
         lookup_fn: types.LookupFn,
+        ctx: ?*anyopaque,
     ) !types.ServerStepResult {
         var comma_count: usize = 0;
         var second_comma: ?usize = null;
@@ -394,7 +396,7 @@ pub const ScramSha256Server = struct {
             null;
         errdefer if (authzid) |az| allocator.free(az);
 
-        const cred = (try lookup_fn(allocator, "SCRAM-SHA-256", user)) orelse {
+        const cred = (try lookup_fn(ctx, allocator, "SCRAM-SHA-256", user)) orelse {
             return .{ .failure = .{ .reason = "user_not_found" } };
         };
         defer {
@@ -624,7 +626,7 @@ test "SCRAM-SHA-256 server issues challenge with credential salt" {
     defer server.deinit(allocator);
 
     const MockDB = struct {
-        fn lookup(alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
+        fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?types.Credential {
             _ = mech;
             if (std.mem.eql(u8, username, "user")) {
                 const salt = try alloc_.dupe(u8, &GOLDEN.salt);
@@ -639,7 +641,7 @@ test "SCRAM-SHA-256 server issues challenge with credential salt" {
         }
     };
 
-    const result = try server.step(allocator, GOLDEN.client_first, MockDB.lookup);
+    const result = try server.step(allocator, GOLDEN.client_first, MockDB.lookup, null);
     switch (result) {
         .challenge => |challenge| {
             defer allocator.free(challenge);
@@ -668,7 +670,7 @@ test "SCRAM-SHA-256 server verifies golden client-final and returns signature" {
     };
     defer server.deinit(allocator);
 
-    const result = try server.step(allocator, GOLDEN.client_final, test_helpers.dummyLookup);
+    const result = try server.step(allocator, GOLDEN.client_final, test_helpers.dummyLookup, null);
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
@@ -700,7 +702,7 @@ test "SCRAM-SHA-256 server rejects invalid proof" {
     defer server.deinit(allocator);
 
     const bad = "c=biws,r=fyko+d2lbbFgONRv9qkxdawL3rfcNHYJY1ZVvWVs7j,p=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    const result = try server.step(allocator, bad, test_helpers.dummyLookup);
+    const result = try server.step(allocator, bad, test_helpers.dummyLookup, null);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("invalid_proof", f.reason),
         else => return error.TestUnexpectedResult,

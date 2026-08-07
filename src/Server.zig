@@ -37,11 +37,12 @@ pub const Server = union(enum) {
         allocator: std.mem.Allocator,
         input: []const u8,
         lookup_fn: types.LookupFn,
+        ctx: ?*anyopaque,
     ) !types.ServerStepResult {
         return switch (self.*) {
-            .plain => |*s| s.step(allocator, input, lookup_fn),
-            .scram_sha256 => |*s| s.step(allocator, input, lookup_fn),
-            .external => |*s| s.step(allocator, input, lookup_fn),
+            .plain => |*s| s.step(allocator, input, lookup_fn, ctx),
+            .scram_sha256 => |*s| s.step(allocator, input, lookup_fn, ctx),
+            .external => |*s| s.step(allocator, input, lookup_fn, ctx),
         };
     }
 

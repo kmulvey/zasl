@@ -5,7 +5,7 @@ pub const Credential = union(enum) {
     scram_sha256: struct { stored_key: [32]u8, server_key: [32]u8, salt: []const u8, iterations: u32 },
     external: struct { authorized_id: []const u8 },
 };
-pub const LookupFn = *const fn (allocator: std.mem.Allocator, mechanism: []const u8, username: []const u8) anyerror!?Credential;
+pub const LookupFn = *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator, mechanism: []const u8, username: []const u8) anyerror!?Credential;
 pub const ServerStepResult = union(enum) {
     challenge: []const u8,
     success: struct { token: ?[]const u8 = null, identity: []const u8, authzid: ?[]const u8 = null },

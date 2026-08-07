@@ -50,6 +50,7 @@ pub const PlainServer = struct {
         allocator: std.mem.Allocator,
         input: []const u8,
         lookup_fn: types.LookupFn,
+        ctx: ?*anyopaque,
     ) !types.ServerStepResult {
         if (input.len > self.options.max_token_size) {
             return error.TokenTooLarge;
@@ -74,7 +75,7 @@ pub const PlainServer = struct {
         if (authnid.len == 0) {
             return types.ServerStepResult{ .failure = .{ .reason = "empty_authnid" } };
         }
-        const cred = (try lookup_fn(allocator, "PLAIN", authnid)) orelse {
+        const cred = (try lookup_fn(ctx, allocator, "PLAIN", authnid)) orelse {
             return types.ServerStepResult{ .failure = .{ .reason = "user_not_found" } };
         };
         defer {
@@ -110,7 +111,7 @@ pub const PlainServer = struct {
 };
 
 const MockDB = struct {
-    fn lookup(alloc_: std.mem.Allocator, mech: []const u8, user: []const u8) anyerror!?types.Credential {
+    fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, user: []const u8) anyerror!?types.Credential {
         if (std.mem.eql(u8, mech, "PLAIN") and std.mem.eql(u8, user, "alice")) {
             const pw = try alloc_.dupe(u8, "secret123");
             return types.Credential{ .plain = .{ .expected_password = pw } };
@@ -163,7 +164,7 @@ test "PLAIN server success" {
     const testing = std.testing;
     const allocator = testing.allocator;
     var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(4) } };
-    const result = try server.step(allocator, "admin\x00alice\x00secret123", MockDB.lookup);
+    const result = try server.step(allocator, "admin\x00alice\x00secret123", MockDB.lookup, null);
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
@@ -179,7 +180,7 @@ test "PLAIN server invalid password failure" {
     const testing = std.testing;
     const allocator = testing.allocator;
     var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(5) } };
-    const result = try server.step(allocator, "\x00alice\x00wrong", MockDB.lookup);
+    const result = try server.step(allocator, "\x00alice\x00wrong", MockDB.lookup, null);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("invalid_credentials", f.reason),
         else => return error.TestUnexpectedResult,
@@ -190,7 +191,7 @@ test "PLAIN server malformed token failure" {
     const testing = std.testing;
     const allocator = testing.allocator;
     var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(6) } };
-    const result = try server.step(allocator, "no-nulls-here", MockDB.lookup);
+    const result = try server.step(allocator, "no-nulls-here", MockDB.lookup, null);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("malformed_token", f.reason),
         else => return error.TestUnexpectedResult,
@@ -201,7 +202,7 @@ test "PLAIN server unknown user failure" {
     const testing = std.testing;
     const allocator = testing.allocator;
     var server = PlainServer{ .options = .{ .random = test_helpers.testPrng(7) } };
-    const result = try server.step(allocator, "\x00nobody\x00pw", MockDB.lookup);
+    const result = try server.step(allocator, "\x00nobody\x00pw", MockDB.lookup, null);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("user_not_found", f.reason),
         else => return error.TestUnexpectedResult,
@@ -215,5 +216,5 @@ test "PLAIN server oversized token" {
         .max_token_size = 16,
         .random = test_helpers.testPrng(8),
     } };
-    try testing.expectError(error.TokenTooLarge, server.step(allocator, "a\x00b\x00cccccccccccccccccccc", MockDB.lookup));
+    try testing.expectError(error.TokenTooLarge, server.step(allocator, "a\x00b\x00cccccccccccccccccccc", MockDB.lookup, null));
 }
