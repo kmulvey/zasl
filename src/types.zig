@@ -20,6 +20,7 @@ pub const ClientStepResult = union(enum) {
 pub const ServerOptions = struct {
     max_token_size: usize = errors_mod.DEFAULT_MAX_TOKEN_SIZE,
     random: std.Random,
+    channel_binding: ?ChannelBinding = null, // v2
 };
 /// Client configuration. random is REQUIRED (same reason as ServerOptions).
 ///
@@ -32,6 +33,15 @@ pub const ClientOptions = struct {
     authzid: ?[]const u8 = null,
     max_token_size: usize = errors_mod.DEFAULT_MAX_TOKEN_SIZE,
     random: std.Random,
+    channel_binding: ?ChannelBinding = null, // v2
+};
+
+/// Channel binding binds the SASL exchange to the TLS session, preventing
+/// MITM relay attacks. Reserved for v2 — the type is defined so callers can
+/// compile against it, but no mechanism reads these fields yet.
+pub const ChannelBinding = struct {
+    cb_type: enum { tls_unique, tls_server_end_point },
+    data: []const u8,
 };
 
 test "Credential and Options shapes" {
