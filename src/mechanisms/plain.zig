@@ -82,6 +82,7 @@ pub const PlainServer = struct {
             switch (cred) {
                 .plain => |p| allocator.free(p.expected_password),
                 .scram_sha256 => |s| allocator.free(s.salt),
+                .scram_sha512 => |s| allocator.free(s.salt),
                 .external => |e| allocator.free(e.authorized_id),
             }
         }

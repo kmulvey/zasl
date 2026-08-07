@@ -402,6 +402,7 @@ pub const ScramSha256Server = struct {
         defer {
             switch (cred) {
                 .scram_sha256 => |c| allocator.free(c.salt),
+                .scram_sha512 => |c| allocator.free(c.salt),
                 .plain => |p| allocator.free(p.expected_password),
                 .external => |e| allocator.free(e.authorized_id),
             }

@@ -2,6 +2,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const plain = @import("mechanisms/plain.zig");
 const scram = @import("mechanisms/scram.zig");
+const scram_sha512 = @import("mechanisms/scram_sha512.zig");
 const external = @import("mechanisms/external.zig");
 
 /// SASL server context. A tagged union over all supported mechanisms.
@@ -9,6 +10,7 @@ const external = @import("mechanisms/external.zig");
 pub const Server = union(enum) {
     plain: plain.PlainServer,
     scram_sha256: scram.ScramSha256Server,
+    scram_sha512: scram_sha512.ScramSha512Server,
     external: external.ExternalServer,
 
     /// Initialize a server for the given mechanism. Returns error.UnsupportedMechanism
@@ -22,6 +24,9 @@ pub const Server = union(enum) {
         }
         if (std.mem.eql(u8, mechanism, "SCRAM-SHA-256")) {
             return .{ .scram_sha256 = scram.ScramSha256Server.init(options) };
+        }
+        if (std.mem.eql(u8, mechanism, "SCRAM-SHA-512")) {
+            return .{ .scram_sha512 = scram_sha512.ScramSha512Server.init(options) };
         }
         if (std.mem.eql(u8, mechanism, "EXTERNAL")) {
             return .{ .external = .{ .options = options } };
@@ -42,6 +47,7 @@ pub const Server = union(enum) {
         return switch (self.*) {
             .plain => |*s| s.step(allocator, input, lookup_fn, ctx),
             .scram_sha256 => |*s| s.step(allocator, input, lookup_fn, ctx),
+            .scram_sha512 => |*s| s.step(allocator, input, lookup_fn, ctx),
             .external => |*s| s.step(allocator, input, lookup_fn, ctx),
         };
     }
@@ -52,6 +58,7 @@ pub const Server = union(enum) {
         switch (self.*) {
             .plain => {},
             .scram_sha256 => |*s| s.deinit(allocator),
+            .scram_sha512 => |*s| s.deinit(allocator),
             .external => {},
         }
     }

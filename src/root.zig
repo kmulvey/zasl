@@ -12,6 +12,8 @@ pub const LookupFn = types.LookupFn;
 const test_helpers = @import("test_helpers.zig");
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
+const HmacSha512 = std.crypto.auth.hmac.sha2.HmacSha512;
+const Sha512 = std.crypto.hash.sha2.Sha512;
 
 test "anchor: analyze library modules so their unit tests run" {
     _ = std.testing.refAllDecls(@import("registry.zig"));
@@ -20,6 +22,7 @@ test "anchor: analyze library modules so their unit tests run" {
     _ = std.testing.refAllDecls(@import("Server.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/plain.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/scram.zig"));
+    _ = std.testing.refAllDecls(@import("mechanisms/scram_sha512.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/external.zig"));
     _ = std.testing.refAllDecls(@import("test_helpers.zig"));
 }
@@ -226,4 +229,78 @@ test "SCRAM server rejects oversized token" {
     try testing.expectError(error.TokenTooLarge, server.step(
         testing.allocator, &big_token, MockDB.notFound, null,
     ));
+}
+
+test "SCRAM-SHA-512 end-to-end through tagged unions" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    var client = try Client.init("SCRAM-SHA-512", .{
+        .username = "alice",
+        .password = "s3cret",
+        .random = test_helpers.testPrng(77),
+    });
+    defer client.deinit(allocator);
+
+    var server = try Server.init("SCRAM-SHA-512", .{
+        .random = test_helpers.testPrng(78),
+    });
+    defer server.deinit(allocator);
+
+    const MockDB = struct {
+        fn lookup(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, username: []const u8) anyerror!?Credential {
+            if (std.mem.eql(u8, mech, "SCRAM-SHA-512") and std.mem.eql(u8, username, "alice")) {
+                var salted: [64]u8 = undefined;
+                try std.crypto.pwhash.pbkdf2(&salted, "s3cret", "saltysalt", 4096, HmacSha512);
+                var ck: [64]u8 = undefined;
+                HmacSha512.create(&ck, "Client Key", &salted);
+                var sk: [64]u8 = undefined;
+                Sha512.hash(&ck, &sk, .{});
+                var svk: [64]u8 = undefined;
+                HmacSha512.create(&svk, "Server Key", &salted);
+                const salt = try alloc_.dupe(u8, "saltysalt");
+                return Credential{ .scram_sha512 = .{
+                    .stored_key = sk,
+                    .server_key = svk,
+                    .salt = salt,
+                    .iterations = 4096,
+                } };
+            }
+            return null;
+        }
+    };
+
+    const first = try client.first(allocator);
+    defer allocator.free(first);
+
+    const c1 = try server.step(allocator, first, MockDB.lookup, null);
+    const challenge = switch (c1) {
+        .challenge => |tok| tok,
+        else => return error.TestUnexpectedResult,
+    };
+    defer allocator.free(challenge);
+
+    const c2 = try client.step(allocator, challenge);
+    const final_msg = switch (c2) {
+        .continuation => |tok| tok,
+        else => return error.TestUnexpectedResult,
+    };
+    defer allocator.free(final_msg);
+
+    const c3 = try server.step(allocator, final_msg, MockDB.lookup, null);
+    const server_result = switch (c3) {
+        .success => |res| res,
+        else => return error.TestUnexpectedResult,
+    };
+    defer allocator.free(server_result.identity);
+    defer if (server_result.authzid) |az| allocator.free(az);
+    defer if (server_result.token) |tok| allocator.free(tok);
+    try testing.expectEqualStrings("alice", server_result.identity);
+    try testing.expect(server_result.token != null);
+
+    const server_final_msg = try std.fmt.allocPrint(allocator, "v={s}", .{server_result.token.?});
+    defer allocator.free(server_final_msg);
+
+    const c4 = try client.step(allocator, server_final_msg);
+    try testing.expect(c4 == .success);
 }

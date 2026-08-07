@@ -2,6 +2,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const plain = @import("mechanisms/plain.zig");
 const scram = @import("mechanisms/scram.zig");
+const scram_sha512 = @import("mechanisms/scram_sha512.zig");
 const external = @import("mechanisms/external.zig");
 
 /// SASL client context. A tagged union over all supported mechanisms.
@@ -9,6 +10,7 @@ const external = @import("mechanisms/external.zig");
 pub const Client = union(enum) {
     plain: plain.PlainClient,
     scram_sha256: scram.ScramSha256Client,
+    scram_sha512: scram_sha512.ScramSha512Client,
     external: external.ExternalClient,
 
     pub fn init(
@@ -20,6 +22,9 @@ pub const Client = union(enum) {
         }
         if (std.mem.eql(u8, mechanism, "SCRAM-SHA-256")) {
             return .{ .scram_sha256 = scram.ScramSha256Client.init(options) };
+        }
+        if (std.mem.eql(u8, mechanism, "SCRAM-SHA-512")) {
+            return .{ .scram_sha512 = scram_sha512.ScramSha512Client.init(options) };
         }
         if (std.mem.eql(u8, mechanism, "EXTERNAL")) {
             return .{ .external = .{ .options = options } };
@@ -38,6 +43,7 @@ pub const Client = union(enum) {
         return switch (self.*) {
             .plain => |*c| c.first(allocator),
             .scram_sha256 => |*c| c.first(allocator),
+            .scram_sha512 => |*c| c.first(allocator),
             .external => |*c| c.first(allocator),
         };
     }
@@ -52,6 +58,7 @@ pub const Client = union(enum) {
         return switch (self.*) {
             .plain => |*c| c.step(allocator, input),
             .scram_sha256 => |*c| c.step(allocator, input),
+            .scram_sha512 => |*c| c.step(allocator, input),
             .external => |*c| c.step(allocator, input),
         };
     }
@@ -62,6 +69,7 @@ pub const Client = union(enum) {
         switch (self.*) {
             .plain => {},
             .scram_sha256 => |*c| c.deinit(allocator),
+            .scram_sha512 => |*c| c.deinit(allocator),
             .external => {},
         }
     }

@@ -3,6 +3,7 @@ const errors_mod = @import("errors.zig");
 pub const Credential = union(enum) {
     plain: struct { expected_password: []const u8 },
     scram_sha256: struct { stored_key: [32]u8, server_key: [32]u8, salt: []const u8, iterations: u32 },
+    scram_sha512: struct { stored_key: [64]u8, server_key: [64]u8, salt: []const u8, iterations: u32 },
     external: struct { authorized_id: []const u8 },
 };
 pub const LookupFn = *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator, mechanism: []const u8, username: []const u8) anyerror!?Credential;
