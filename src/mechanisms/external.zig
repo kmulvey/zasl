@@ -22,12 +22,15 @@ pub const ExternalServer = struct {
     /// through the SASL token. Refuse the connection before SASL if there is
     /// no verified client cert.
     pub fn step(
-        _: *ExternalServer,
+        self: *ExternalServer,
         allocator: std.mem.Allocator,
         input: []const u8,
         lookup_fn: types.LookupFn,
         ctx: ?*anyopaque,
     ) !types.ServerStepResult {
+        if (input.len > self.options.max_token_size) {
+            return error.TokenTooLarge;
+        }
         const username = if (input.len > 0) input else "anonymous";
         const cred = (try lookup_fn(ctx, allocator, "EXTERNAL", username)) orelse {
             return types.ServerStepResult{ .failure = .{ .reason = "user_not_found" } };
@@ -109,4 +112,14 @@ test "EXTERNAL server unknown user failure" {
         .failure => |f| try testing.expectEqualStrings("user_not_found", f.reason),
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "EXTERNAL server rejects oversized token" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    var server = ExternalServer{ .options = .{
+        .max_token_size = 4,
+        .random = test_helpers.testPrng(12),
+    } };
+    try testing.expectError(error.TokenTooLarge, server.step(allocator, "toolong", test_helpers.dummyLookup, null));
 }

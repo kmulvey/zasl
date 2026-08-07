@@ -205,3 +205,25 @@ test "mechanismName returns correct strings" {
     server = try Server.init("EXTERNAL", .{ .random = test_helpers.testPrng(42) });
     try testing.expectEqualStrings("EXTERNAL", registry.serverMechanismName(server));
 }
+
+test "SCRAM server rejects oversized token" {
+    const testing = std.testing;
+    var server = try Server.init("SCRAM-SHA-256", .{
+        .random = test_helpers.testPrng(99),
+        .max_token_size = 10,
+    });
+
+    const MockDB = struct {
+        fn notFound(_: ?*anyopaque, alloc_: std.mem.Allocator, mech: []const u8, user: []const u8) anyerror!?Credential {
+            _ = alloc_;
+            _ = mech;
+            _ = user;
+            return null;
+        }
+    };
+
+    const big_token = [_]u8{0x41} ** 100;
+    try testing.expectError(error.TokenTooLarge, server.step(
+        testing.allocator, &big_token, MockDB.notFound, null,
+    ));
+}
