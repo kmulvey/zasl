@@ -9,6 +9,8 @@ pub const ClientOptions = types.ClientOptions;
 pub const ServerStepResult = types.ServerStepResult;
 pub const ClientStepResult = types.ClientStepResult;
 pub const LookupFn = types.LookupFn;
+pub const TokenValidatorCtx = types.TokenValidatorCtx;
+pub const TokenValidateFn = types.TokenValidateFn;
 const test_helpers = @import("test_helpers.zig");
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -23,6 +25,8 @@ test "anchor: analyze library modules so their unit tests run" {
     _ = std.testing.refAllDecls(@import("mechanisms/plain.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/scram.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/scram_sha512.zig"));
+    _ = std.testing.refAllDecls(@import("mechanisms/oauthbearer.zig"));
+    _ = std.testing.refAllDecls(@import("mechanisms/anonymous.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/external.zig"));
     _ = std.testing.refAllDecls(@import("test_helpers.zig"));
 }
@@ -208,6 +212,12 @@ test "mechanismName returns correct strings" {
     server = try Server.init("SCRAM-SHA-512", .{ .random = test_helpers.testPrng(43) });
     try testing.expectEqualStrings("SCRAM-SHA-512", registry.serverMechanismName(server));
 
+    server = try Server.init("OAUTHBEARER", .{ .random = test_helpers.testPrng(44) });
+    try testing.expectEqualStrings("OAUTHBEARER", registry.serverMechanismName(server));
+
+    server = try Server.init("ANONYMOUS", .{ .random = test_helpers.testPrng(45) });
+    try testing.expectEqualStrings("ANONYMOUS", registry.serverMechanismName(server));
+
     server = try Server.init("EXTERNAL", .{ .random = test_helpers.testPrng(42) });
     try testing.expectEqualStrings("EXTERNAL", registry.serverMechanismName(server));
 }
@@ -306,4 +316,119 @@ test "SCRAM-SHA-512 end-to-end through tagged unions" {
 
     const c4 = try client.step(allocator, server_final_msg);
     try testing.expect(c4 == .success);
+}
+
+test "ANONYMOUS end-to-end through tagged unions" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    var client = try Client.init("ANONYMOUS", .{
+        .username = "trace-info",
+        .password = "ignored",
+        .random = test_helpers.testPrng(300),
+    });
+    defer client.deinit(allocator);
+
+    var server = try Server.init("ANONYMOUS", .{
+        .random = test_helpers.testPrng(301),
+    });
+    defer server.deinit(allocator);
+
+    const client_token = try client.first(allocator);
+    defer allocator.free(client_token);
+    try testing.expectEqual(@as(usize, 0), client_token.len);
+
+    const result = try server.step(allocator, client_token, test_helpers.dummyLookup, null);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            try testing.expectEqualStrings("anonymous", res.identity);
+            try testing.expect(res.token == null);
+            try testing.expect(res.authzid == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER end-to-end through tagged unions" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    var client = try Client.init("OAUTHBEARER", .{
+        .username = "ignored",
+        .password = "ignored",
+        .authzid = "admin",
+        .token = "ya29.valid-token",
+        .host = "kafka.example.com",
+        .port = 9092,
+        .random = test_helpers.testPrng(302),
+    });
+    defer client.deinit(allocator);
+
+    var server = try Server.init("OAUTHBEARER", .{
+        .random = test_helpers.testPrng(303),
+    });
+    defer server.deinit(allocator);
+
+    const MockValidator = struct {
+        fn validate(ctx: ?*anyopaque, alloc_: std.mem.Allocator, tok: []const u8, az: ?[]const u8) anyerror!?[]const u8 {
+            _ = ctx;
+            if (std.mem.eql(u8, tok, "ya29.valid-token") and az != null and std.mem.eql(u8, az.?, "admin")) {
+                return try alloc_.dupe(u8, "alice");
+            }
+            return null;
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = MockValidator.validate, .ctx = null };
+
+    const client_token = try client.first(allocator);
+    defer allocator.free(client_token);
+
+    const result = try server.step(allocator, client_token, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            try testing.expectEqualStrings("alice", res.identity);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER end-to-end invalid token through tagged unions" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    var client = try Client.init("OAUTHBEARER", .{
+        .username = "ignored",
+        .password = "ignored",
+        .token = "ya29.bad-token",
+        .host = "kafka.example.com",
+        .random = test_helpers.testPrng(304),
+    });
+    defer client.deinit(allocator);
+
+    var server = try Server.init("OAUTHBEARER", .{
+        .random = test_helpers.testPrng(305),
+    });
+    defer server.deinit(allocator);
+
+    const MockValidator = struct {
+        fn validate(ctx: ?*anyopaque, alloc_: std.mem.Allocator, tok: []const u8, az: ?[]const u8) anyerror!?[]const u8 {
+            _ = ctx;
+            _ = alloc_;
+            _ = tok;
+            _ = az;
+            return null; // reject everything
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = MockValidator.validate, .ctx = null };
+
+    const client_token = try client.first(allocator);
+    defer allocator.free(client_token);
+
+    const result = try server.step(allocator, client_token, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("invalid_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
 }
