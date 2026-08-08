@@ -1,6 +1,7 @@
 const std = @import("std");
 const types = @import("../types.zig");
 const test_helpers = @import("../test_helpers.zig");
+const saslname = @import("../saslname.zig");
 
 /// OAUTHBEARER SASL client (RFC 7628).
 /// Sends the bearer token in a single first() call. No step() calls needed.
@@ -12,10 +13,11 @@ pub const OAuthBearerClient = struct {
     /// Without authzid:
     ///   n,,\x01host=<host>\x01port=<port>\x01auth=Bearer <token>\x01\x01
     pub fn first(self: *OAuthBearerClient, allocator: std.mem.Allocator) ![]const u8 {
-        const gs2 = if (self.options.authzid) |az|
-            try std.fmt.allocPrint(allocator, "n,a={s},", .{az})
-        else
-            try allocator.dupe(u8, "n,,");
+        const gs2 = if (self.options.authzid) |az| blk: {
+            const az_esc = try saslname.escapeSaslName(allocator, az);
+            defer allocator.free(az_esc);
+            break :blk try std.fmt.allocPrint(allocator, "n,a={s},", .{az_esc});
+        } else try allocator.dupe(u8, "n,,");
         errdefer allocator.free(gs2);
 
         const host = self.options.host orelse "";
@@ -74,11 +76,17 @@ pub const OAuthBearerServer = struct {
             if (gs2.len < 5 or gs2[gs2.len - 1] != ',') {
                 return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
             }
-            const az = gs2[4 .. gs2.len - 1]; // strip trailing comma
-            if (az.len > 0) authzid = az;
+            const az_raw = gs2[4 .. gs2.len - 1]; // strip trailing comma
+            if (az_raw.len > 0) {
+                authzid = saslname.unescapeSaslName(allocator, az_raw) catch
+                    return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
+            }
         } else {
             return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
         }
+        // authzid (if any) is heap-allocated by unescapeSaslName. Freed on every
+        // error path via errdefer and on the explicit orelse branch below.
+        errdefer if (authzid) |az| allocator.free(az);
 
         // Parse kv-pairs from the rest. The final kv-pair ends with \x01\x01.
         const kv_section = input[gs2_end + 1 ..];
@@ -102,8 +110,12 @@ pub const OAuthBearerServer = struct {
         const tok = token orelse return types.ServerStepResult{ .failure = .{ .reason = "missing_token" } };
 
         const identity = (try vctx.validate_fn(vctx.ctx, allocator, tok, authzid)) orelse {
+            if (authzid) |az| allocator.free(az);
             return types.ServerStepResult{ .failure = .{ .reason = "invalid_token" } };
         };
+        // Task 2: authzid is freed before success (not yet returned). Task 3
+        // transfers ownership into the result instead.
+        if (authzid) |az| allocator.free(az);
         // identity is owned by the caller now — returned in success
 
         return types.ServerStepResult{
@@ -345,6 +357,54 @@ test "OAUTHBEARER server rejects kv section without trailing terminator" {
     const result = try server.step(allocator, "n,,\x01auth=Bearer x", test_helpers.dummyLookup, &vctx);
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("malformed_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER client saslname-escapes authzid in gs2 header" {
+    const allocator = testing.allocator;
+    var client = OAuthBearerClient{ .options = .{
+        .username = "ignored",
+        .password = "ignored",
+        .authzid = "CN=alice,OU=eng",
+        .token = "ya29.some-token",
+        .host = "kafka.example.com",
+        .random = test_helpers.testPrng(211),
+    } };
+    const token = try client.first(allocator);
+    defer allocator.free(token);
+
+    // The gs2 header must contain the saslname-escaped form:
+    //   , → =2C, = → =3D
+    try std.testing.expect(std.mem.startsWith(u8, token, "n,a=CN=3Dalice=2COU=3Deng,"));
+    // The kv-pairs follow after \x01
+    try std.testing.expect(std.mem.indexOfScalar(u8, token, 0x01) != null);
+}
+
+test "OAUTHBEARER server unescapes authzid from gs2 header" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(212) } };
+
+    const MockValidator = struct {
+        fn validate(ctx: ?*anyopaque, alloc_: std.mem.Allocator, tok: []const u8, az: ?[]const u8) anyerror!?[]const u8 {
+            _ = ctx;
+            if (std.mem.eql(u8, tok, "token") and az != null and std.mem.eql(u8, az.?, "CN=alice,OU=eng")) {
+                return try alloc_.dupe(u8, "alice");
+            }
+            return null;
+        }
+    };
+
+    var vctx = types.TokenValidatorCtx{ .validate_fn = MockValidator.validate, .ctx = null };
+
+    // Input has saslname-escaped authzid: , → =2C, = → =3D
+    const input = "n,a=CN=3Dalice=2COU=3Deng,\x01auth=Bearer token\x01\x01";
+    const result = try server.step(allocator, input, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            try std.testing.expectEqualStrings("alice", res.identity);
+        },
         else => return error.TestUnexpectedResult,
     }
 }
