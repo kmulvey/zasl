@@ -55,11 +55,14 @@ pub const OAuthBearerServer = struct {
         ctx: ?*anyopaque,
     ) !types.ServerStepResult {
         _ = lookup_fn;
-        if (input.len > self.options.max_token_size) return error.TokenTooLarge;
 
+        // Check for a missing validator ctx first — it's a configuration
+        // error that should not be obscured by a token-size error.
         const vctx: *types.TokenValidatorCtx = @ptrCast(@alignCast(
             ctx orelse return types.ServerStepResult{ .failure = .{ .reason = "missing_validator" } },
         ));
+
+        if (input.len > self.options.max_token_size) return error.TokenTooLarge;
 
         // Find the first \x01 — everything before it is the gs2 header.
         const gs2_end = std.mem.indexOfScalar(u8, input, 0x01) orelse
