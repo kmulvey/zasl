@@ -11,6 +11,7 @@ pub const LookupFn = *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator, 
 /// OAUTHBEARER token validation callback (RFC 7628 §3.2).
 /// Called by the OAUTHBEARER server to validate a bearer token. Returns an
 /// owned identity string (caller frees) or null if the token is invalid.
+/// The authzid parameter is borrowed — validators must not free or retain it.
 pub const TokenValidateFn = *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator, token: []const u8, authzid: ?[]const u8) anyerror!?[]const u8;
 
 /// OAUTHBEARER server context bundle. Pass a pointer to this as the `ctx`
