@@ -87,9 +87,11 @@ pub const OAuthBearerServer = struct {
         } else {
             return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
         }
-        // authzid (if any) is heap-allocated by unescapeSaslName. Freed on every
-        // error path via errdefer and on the explicit orelse branch below.
-        errdefer if (authzid) |az| allocator.free(az);
+        // authzid (if any) is heap-allocated by unescapeSaslName. A plain defer
+        // frees it on every exit path (error returns, normal failure returns).
+        // On the success path we null it out so the defer becomes a no-op and
+        // ownership transfers to the caller via the success payload.
+        defer if (authzid) |az| allocator.free(az);
 
         // Parse kv-pairs from the rest. The final kv-pair ends with \x01\x01.
         const kv_section = input[gs2_end + 1 ..];
@@ -113,16 +115,18 @@ pub const OAuthBearerServer = struct {
         const tok = token orelse return types.ServerStepResult{ .failure = .{ .reason = "missing_token" } };
 
         const identity = (try vctx.validate_fn(vctx.ctx, allocator, tok, authzid)) orelse {
-            if (authzid) |az| allocator.free(az);
             return types.ServerStepResult{ .failure = .{ .reason = "invalid_token" } };
         };
-        // identity and authzid are owned by the caller now — returned in success
+        // Defer frees authzid on the path above (invalid_token). On the success
+        // path we move authzid out so defer sees null.
 
+        const az = authzid;
+        authzid = null;
         return types.ServerStepResult{
             .success = .{
                 .token = null,
                 .identity = identity,
-                .authzid = authzid,
+                .authzid = az,
             },
         };
     }
@@ -450,5 +454,33 @@ test "OAUTHBEARER server frees authzid on invalid token" {
     switch (result) {
         .failure => |f| try testing.expectEqualStrings("invalid_token", f.reason),
         else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server frees authzid on non-error failure paths" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(215) } };
+
+    const Validator = struct {
+        fn v(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: ?[]const u8) anyerror!?[]const u8 {
+            return null;
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = Validator.v, .ctx = null };
+
+    // Each input parses a heap-allocated authzid ("admin") before failing on
+    // the kv section via a normal (non-error) return — errdefer must not be
+    // relied on here. testing.allocator fails the test on any leak.
+    const cases = [_][]const u8{
+        "n,a=admin,\x01auth=Bearer",            // kv section missing trailing \x01
+        "n,a=admin,\x01auth=Basic x\x01\x01",   // unsupported token type
+        "n,a=admin,\x01host=localhost\x01\x01", // missing auth=
+    };
+    for (cases) |input| {
+        const result = try server.step(allocator, input, test_helpers.dummyLookup, &vctx);
+        switch (result) {
+            .failure => {},
+            else => return error.TestUnexpectedResult,
+        }
     }
 }
