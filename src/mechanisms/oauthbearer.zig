@@ -69,6 +69,11 @@ pub const OAuthBearerServer = struct {
         if (std.mem.startsWith(u8, gs2, "n,,")) {
             // no authzid
         } else if (std.mem.startsWith(u8, gs2, "n,a=")) {
+            // RFC 7628 gs2-header grammar requires the trailing ',' — reject
+            // "n,a=" and "n,a=x" before slicing to avoid a bounds panic.
+            if (gs2.len < 5 or gs2[gs2.len - 1] != ',') {
+                return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
+            }
             const az = gs2[4 .. gs2.len - 1]; // strip trailing comma
             if (az.len > 0) authzid = az;
         } else {
@@ -268,4 +273,78 @@ test "OAUTHBEARER server rejects oversized token" {
         test_helpers.dummyLookup,
         &vctx,
     ));
+}
+
+test "OAUTHBEARER server rejects non-Bearer token type" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(207) } };
+
+    const Validator = struct {
+        fn v(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: ?[]const u8) anyerror!?[]const u8 {
+            return null;
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = Validator.v, .ctx = null };
+
+    const input = "n,,\x01auth=Basic dXNlcjpwYXNz\x01\x01";
+    const result = try server.step(allocator, input, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("unsupported_token_type", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server rejects missing validator ctx" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(208) } };
+
+    const input = "n,,\x01auth=Bearer token\x01\x01";
+    const result = try server.step(allocator, input, test_helpers.dummyLookup, null);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("missing_validator", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server rejects gs2 header without trailing comma" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(209) } };
+
+    const Validator = struct {
+        fn v(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: ?[]const u8) anyerror!?[]const u8 {
+            return null;
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = Validator.v, .ctx = null };
+
+    // "n,a=" truncated header would previously panic in gs2[4..len-1].
+    const result = try server.step(allocator, "n,a=\x01auth=Bearer x\x01\x01", test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("malformed_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+
+    const result2 = try server.step(allocator, "n,a=x\x01auth=Bearer x\x01\x01", test_helpers.dummyLookup, &vctx);
+    switch (result2) {
+        .failure => |f| try testing.expectEqualStrings("malformed_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server rejects kv section without trailing terminator" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(210) } };
+
+    const Validator = struct {
+        fn v(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: ?[]const u8) anyerror!?[]const u8 {
+            return null;
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = Validator.v, .ctx = null };
+
+    const result = try server.step(allocator, "n,,\x01auth=Bearer x", test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("malformed_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
 }

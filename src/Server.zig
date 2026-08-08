@@ -47,6 +47,10 @@ pub const Server = union(enum) {
     /// Process a client token and return the next step.
     /// For PLAIN and EXTERNAL, this is the only call — no preceding challenge.
     /// For SCRAM, first call handles client-first, second call handles client-final.
+    ///
+    /// ctx is opaque caller state forwarded to lookup_fn for most mechanisms.
+    /// Exception: for OAUTHBEARER, ctx must be a *types.TokenValidatorCtx and
+    /// lookup_fn is ignored (tokens are validated by the callback in ctx).
     pub fn step(
         self: *Server,
         allocator: std.mem.Allocator,
