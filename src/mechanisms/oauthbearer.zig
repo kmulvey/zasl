@@ -1,0 +1,271 @@
+const std = @import("std");
+const types = @import("../types.zig");
+const test_helpers = @import("../test_helpers.zig");
+
+/// OAUTHBEARER SASL client (RFC 7628).
+/// Sends the bearer token in a single first() call. No step() calls needed.
+pub const OAuthBearerClient = struct {
+    options: types.ClientOptions,
+
+    /// Constructs the RFC 7628 §3.1 client message:
+    ///   n,a=<authzid>,\x01host=<host>\x01port=<port>\x01auth=Bearer <token>\x01\x01
+    /// Without authzid:
+    ///   n,,\x01host=<host>\x01port=<port>\x01auth=Bearer <token>\x01\x01
+    pub fn first(self: *OAuthBearerClient, allocator: std.mem.Allocator) ![]const u8 {
+        const gs2 = if (self.options.authzid) |az|
+            try std.fmt.allocPrint(allocator, "n,a={s},", .{az})
+        else
+            try allocator.dupe(u8, "n,,");
+        errdefer allocator.free(gs2);
+
+        const host = self.options.host orelse "";
+        const port = self.options.port orelse 0;
+        const token = self.options.token orelse "";
+
+        // Port is encoded as decimal string only when non-zero.
+        if (port != 0) {
+            const msg = try std.fmt.allocPrint(allocator, "{s}\x01host={s}\x01port={d}\x01auth=Bearer {s}\x01\x01", .{ gs2, host, port, token });
+            allocator.free(gs2);
+            return msg;
+        } else {
+            const msg = try std.fmt.allocPrint(allocator, "{s}\x01host={s}\x01auth=Bearer {s}\x01\x01", .{ gs2, host, token });
+            allocator.free(gs2);
+            return msg;
+        }
+    }
+
+    pub fn step(_: *OAuthBearerClient, _: std.mem.Allocator, _: []const u8) !types.ClientStepResult {
+        return types.ClientStepResult{ .failure = .{ .reason = "unexpected_challenge" } };
+    }
+};
+
+/// OAUTHBEARER SASL server (RFC 7628).
+/// Validates the bearer token via TokenValidateFn (received through ctx as
+/// *TokenValidatorCtx). Ignores lookup_fn.
+pub const OAuthBearerServer = struct {
+    options: types.ServerOptions,
+
+    pub fn step(
+        self: *OAuthBearerServer,
+        allocator: std.mem.Allocator,
+        input: []const u8,
+        lookup_fn: types.LookupFn,
+        ctx: ?*anyopaque,
+    ) !types.ServerStepResult {
+        _ = lookup_fn;
+        if (input.len > self.options.max_token_size) return error.TokenTooLarge;
+
+        const vctx: *types.TokenValidatorCtx = @ptrCast(@alignCast(
+            ctx orelse return types.ServerStepResult{ .failure = .{ .reason = "missing_validator" } },
+        ));
+
+        // Find the first \x01 — everything before it is the gs2 header.
+        const gs2_end = std.mem.indexOfScalar(u8, input, 0x01) orelse
+            return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
+        const gs2 = input[0..gs2_end];
+
+        // Parse authzid from gs2 header: "n,a=<value>," or "n,,"
+        var authzid: ?[]const u8 = null;
+        if (std.mem.startsWith(u8, gs2, "n,,")) {
+            // no authzid
+        } else if (std.mem.startsWith(u8, gs2, "n,a=")) {
+            const az = gs2[4 .. gs2.len - 1]; // strip trailing comma
+            if (az.len > 0) authzid = az;
+        } else {
+            return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
+        }
+
+        // Parse kv-pairs from the rest. The final kv-pair ends with \x01\x01.
+        const kv_section = input[gs2_end + 1 ..];
+        if (kv_section.len < 1 or kv_section[kv_section.len - 1] != 0x01) {
+            return types.ServerStepResult{ .failure = .{ .reason = "malformed_token" } };
+        }
+
+        var token: ?[]const u8 = null;
+        var it = std.mem.splitScalar(u8, kv_section, 0x01);
+        while (it.next()) |kv| {
+            if (kv.len == 0) continue; // trailing \x01 after final pair
+            if (std.mem.startsWith(u8, kv, "auth=Bearer ")) {
+                token = kv["auth=Bearer ".len..];
+            } else if (std.mem.startsWith(u8, kv, "auth=")) {
+                // Non-Bearer auth type — RFC 7628 §3.1 only defines Bearer.
+                return types.ServerStepResult{ .failure = .{ .reason = "unsupported_token_type" } };
+            }
+            // host= and port= are validated by the token service, not us.
+        }
+
+        const tok = token orelse return types.ServerStepResult{ .failure = .{ .reason = "missing_token" } };
+
+        const identity = (try vctx.validate_fn(vctx.ctx, allocator, tok, authzid)) orelse {
+            return types.ServerStepResult{ .failure = .{ .reason = "invalid_token" } };
+        };
+        // identity is owned by the caller now — returned in success
+
+        return types.ServerStepResult{
+            .success = .{
+                .token = null,
+                .identity = identity,
+                .authzid = null, // authzid from gs2 is informational; identity from token service is authoritative
+            },
+        };
+    }
+};
+
+// --- Tests -----------------------------------------------------------------
+
+const testing = std.testing;
+
+test "OAUTHBEARER client produces correct format with authzid" {
+    const allocator = testing.allocator;
+    var client = OAuthBearerClient{ .options = .{
+        .username = "ignored",
+        .password = "ignored",
+        .authzid = "user@example.com",
+        .token = "ya29.some-token",
+        .host = "kafka.example.com",
+        .port = 9092,
+        .random = test_helpers.testPrng(200),
+    } };
+    const token = try client.first(allocator);
+    defer allocator.free(token);
+    const expected = "n,a=user@example.com,\x01host=kafka.example.com\x01port=9092\x01auth=Bearer ya29.some-token\x01\x01";
+    try testing.expectEqualStrings(expected, token);
+}
+
+test "OAUTHBEARER client produces correct format without authzid or port" {
+    const allocator = testing.allocator;
+    var client = OAuthBearerClient{ .options = .{
+        .username = "ignored",
+        .password = "ignored",
+        .token = "ya29.some-token",
+        .host = "kafka.example.com",
+        .random = test_helpers.testPrng(201),
+    } };
+    const token = try client.first(allocator);
+    defer allocator.free(token);
+    const expected = "n,,\x01host=kafka.example.com\x01auth=Bearer ya29.some-token\x01\x01";
+    try testing.expectEqualStrings(expected, token);
+}
+
+test "OAUTHBEARER server validates token and returns identity" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(202) } };
+
+    const MockValidator = struct {
+        fn validate(ctx: ?*anyopaque, alloc_: std.mem.Allocator, tok: []const u8, az: ?[]const u8) anyerror!?[]const u8 {
+            _ = ctx;
+            _ = az;
+            if (std.mem.eql(u8, tok, "ya29.some-token")) {
+                return try alloc_.dupe(u8, "alice");
+            }
+            return null;
+        }
+    };
+
+    var vctx = types.TokenValidatorCtx{ .validate_fn = MockValidator.validate, .ctx = null };
+
+    const input = "n,,\x01host=kafka.example.com\x01auth=Bearer ya29.some-token\x01\x01";
+    const result = try server.step(allocator, input, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            try testing.expectEqualStrings("alice", res.identity);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server rejects invalid token" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(203) } };
+
+    const MockValidator = struct {
+        fn validate(ctx: ?*anyopaque, alloc_: std.mem.Allocator, tok: []const u8, az: ?[]const u8) anyerror!?[]const u8 {
+            _ = ctx;
+            _ = alloc_;
+            _ = tok;
+            _ = az;
+            return null; // always reject
+        }
+    };
+
+    var vctx = types.TokenValidatorCtx{ .validate_fn = MockValidator.validate, .ctx = null };
+
+    const input = "n,,\x01host=kafka.example.com\x01auth=Bearer bad-token\x01\x01";
+    const result = try server.step(allocator, input, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("invalid_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server rejects malformed token (missing auth=)" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(204) } };
+
+    const MockValidator = struct {
+        fn validate(ctx: ?*anyopaque, alloc_: std.mem.Allocator, tok: []const u8, az: ?[]const u8) anyerror!?[]const u8 {
+            _ = ctx;
+            _ = alloc_;
+            _ = tok;
+            _ = az;
+            return null;
+        }
+    };
+
+    var vctx = types.TokenValidatorCtx{ .validate_fn = MockValidator.validate, .ctx = null };
+
+    const input = "n,,\x01host=localhost\x01\x01";
+    const result = try server.step(allocator, input, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("missing_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server validates token with authzid" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(205) } };
+
+    const MockValidator = struct {
+        fn validate(ctx: ?*anyopaque, alloc_: std.mem.Allocator, tok: []const u8, az: ?[]const u8) anyerror!?[]const u8 {
+            _ = ctx;
+            if (std.mem.eql(u8, tok, "token123") and az != null and std.mem.eql(u8, az.?, "admin")) {
+                return try alloc_.dupe(u8, "alice");
+            }
+            return null;
+        }
+    };
+
+    var vctx = types.TokenValidatorCtx{ .validate_fn = MockValidator.validate, .ctx = null };
+
+    const input = "n,a=admin,\x01host=kafka.example.com\x01auth=Bearer token123\x01\x01";
+    const result = try server.step(allocator, input, test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .success => |res| {
+            defer allocator.free(res.identity);
+            try testing.expectEqualStrings("alice", res.identity);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server rejects oversized token" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{
+        .max_token_size = 10,
+        .random = test_helpers.testPrng(206),
+    } };
+    const Validator = struct {
+        fn v(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: ?[]const u8) anyerror!?[]const u8 {
+            return null;
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = Validator.v, .ctx = null };
+    try testing.expectError(error.TokenTooLarge, server.step(
+        allocator,
+        "n,," ++ ("\x01" ** 100),
+        test_helpers.dummyLookup,
+        &vctx,
+    ));
+}
