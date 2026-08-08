@@ -1,47 +1,10 @@
 const std = @import("std");
 const types = @import("../types.zig");
 const test_helpers = @import("../test_helpers.zig");
+const saslname = @import("../saslname.zig");
 
 const HmacSha512 = std.crypto.auth.hmac.sha2.HmacSha512;
 const Sha512 = std.crypto.hash.sha2.Sha512;
-
-// --- Shared helpers --------------------------------------------------------
-
-/// RFC 5802 §5.1: '=' is escaped as =3D and ',' as =2C in saslname values.
-fn escapeSaslName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (name) |ch| {
-        switch (ch) {
-            ',' => try out.appendSlice(allocator, "=2C"),
-            '=' => try out.appendSlice(allocator, "=3D"),
-            else => try out.append(allocator, ch),
-        }
-    }
-    return try out.toOwnedSlice(allocator);
-}
-
-fn unescapeSaslName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    var i: usize = 0;
-    while (i < name.len) {
-        if (name[i] == '=') {
-            // RFC 5802 §5.1: only =2C and =3D are legal escapes; anything
-            // else (including a bare or truncated '=') MUST fail.
-            if (i + 2 >= name.len) return error.InvalidSaslName;
-            const val = std.fmt.parseInt(u8, name[i + 1 .. i + 3], 16) catch
-                return error.InvalidSaslName;
-            if (val != 0x2C and val != 0x3D) return error.InvalidSaslName;
-            try out.append(allocator, val);
-            i += 3;
-        } else {
-            try out.append(allocator, name[i]);
-            i += 1;
-        }
-    }
-    return try out.toOwnedSlice(allocator);
-}
 
 /// 18 random bytes, base64-encoded: 24 printable chars, no commas (RFC 5802 §5.1).
 fn genNonce(random: std.Random, allocator: std.mem.Allocator) ![]const u8 {
@@ -111,11 +74,11 @@ pub const ScramSha512Client = struct {
     pub fn first(self: *ScramSha512Client, allocator: std.mem.Allocator) ![]const u8 {
         if (self.state != .initial) return error.InvalidState;
 
-        const username_esc = try escapeSaslName(allocator, self.options.username);
+        const username_esc = try saslname.escapeSaslName(allocator, self.options.username);
         errdefer allocator.free(username_esc);
 
         const gs2_header = if (self.options.authzid) |az| blk: {
-            const az_esc = try escapeSaslName(allocator, az);
+            const az_esc = try saslname.escapeSaslName(allocator, az);
             defer allocator.free(az_esc);
             break :blk try std.fmt.allocPrint(allocator, "n,a={s},", .{az_esc});
         } else try allocator.dupe(u8, "n,,");
@@ -387,11 +350,11 @@ pub const ScramSha512Server = struct {
         const nonce_raw = client_nonce orelse return .{ .failure = .{ .reason = "malformed_token" } };
         if (nonce_raw.len == 0) return .{ .failure = .{ .reason = "malformed_token" } };
 
-        const user = unescapeSaslName(allocator, user_raw) catch
+        const user = saslname.unescapeSaslName(allocator, user_raw) catch
             return .{ .failure = .{ .reason = "malformed_token" } };
         errdefer allocator.free(user);
         const authzid = if (gs2_authzid) |az|
-            (unescapeSaslName(allocator, az) catch return .{ .failure = .{ .reason = "malformed_token" } })
+            (saslname.unescapeSaslName(allocator, az) catch return .{ .failure = .{ .reason = "malformed_token" } })
         else
             null;
         errdefer if (authzid) |az| allocator.free(az);
@@ -669,12 +632,3 @@ test "SCRAM-SHA-512 server rejects invalid proof" {
     }
 }
 
-test "SCRAM-SHA-512 saslname escaping roundtrip" {
-    const allocator = testing.allocator;
-    const e = try escapeSaslName(allocator, "alice,=bob");
-    defer allocator.free(e);
-    try testing.expectEqualStrings("alice=2C=3Dbob", e);
-    const u = try unescapeSaslName(allocator, e);
-    defer allocator.free(u);
-    try testing.expectEqualStrings("alice,=bob", u);
-}

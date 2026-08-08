@@ -20,6 +20,7 @@ const Sha512 = std.crypto.hash.sha2.Sha512;
 test "anchor: analyze library modules so their unit tests run" {
     _ = std.testing.refAllDecls(@import("registry.zig"));
     _ = std.testing.refAllDecls(@import("types.zig"));
+    _ = std.testing.refAllDecls(@import("saslname.zig"));
     _ = std.testing.refAllDecls(@import("Client.zig"));
     _ = std.testing.refAllDecls(@import("Server.zig"));
     _ = std.testing.refAllDecls(@import("mechanisms/plain.zig"));
