@@ -413,3 +413,42 @@ test "OAUTHBEARER server unescapes authzid from gs2 header" {
         else => return error.TestUnexpectedResult,
     }
 }
+
+test "OAUTHBEARER server rejects malformed escaped authzid" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(213) } };
+
+    const Validator = struct {
+        fn v(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: ?[]const u8) anyerror!?[]const u8 {
+            return null;
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = Validator.v, .ctx = null };
+
+    // =ZZ is not a legal saslname escape — the server must reject it.
+    const result = try server.step(allocator, "n,a=bad=ZZ,\x01auth=Bearer token\x01\x01", test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("malformed_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "OAUTHBEARER server frees authzid on invalid token" {
+    const allocator = testing.allocator;
+    var server = OAuthBearerServer{ .options = .{ .random = test_helpers.testPrng(214) } };
+
+    const Validator = struct {
+        fn v(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: ?[]const u8) anyerror!?[]const u8 {
+            return null; // reject the token even though authzid parses fine
+        }
+    };
+    var vctx = types.TokenValidatorCtx{ .validate_fn = Validator.v, .ctx = null };
+
+    // authzid "admin" is parsed + heap-allocated; the explicit free in the
+    // invalid_token branch must release it (testing.allocator fails on leaks).
+    const result = try server.step(allocator, "n,a=admin,\x01auth=Bearer bad\x01\x01", test_helpers.dummyLookup, &vctx);
+    switch (result) {
+        .failure => |f| try testing.expectEqualStrings("invalid_token", f.reason),
+        else => return error.TestUnexpectedResult,
+    }
+}
