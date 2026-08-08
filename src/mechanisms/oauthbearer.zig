@@ -113,16 +113,13 @@ pub const OAuthBearerServer = struct {
             if (authzid) |az| allocator.free(az);
             return types.ServerStepResult{ .failure = .{ .reason = "invalid_token" } };
         };
-        // Task 2: authzid is freed before success (not yet returned). Task 3
-        // transfers ownership into the result instead.
-        if (authzid) |az| allocator.free(az);
-        // identity is owned by the caller now — returned in success
+        // identity and authzid are owned by the caller now — returned in success
 
         return types.ServerStepResult{
             .success = .{
                 .token = null,
                 .identity = identity,
-                .authzid = null, // authzid from gs2 is informational; identity from token service is authoritative
+                .authzid = authzid,
             },
         };
     }
@@ -187,6 +184,7 @@ test "OAUTHBEARER server validates token and returns identity" {
         .success => |res| {
             defer allocator.free(res.identity);
             try testing.expectEqualStrings("alice", res.identity);
+            try testing.expect(res.authzid == null);
         },
         else => return error.TestUnexpectedResult,
     }
@@ -261,7 +259,9 @@ test "OAUTHBEARER server validates token with authzid" {
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
+            defer if (res.authzid) |az| allocator.free(az);
             try testing.expectEqualStrings("alice", res.identity);
+            try testing.expectEqualStrings("admin", res.authzid.?);
         },
         else => return error.TestUnexpectedResult,
     }
@@ -403,7 +403,9 @@ test "OAUTHBEARER server unescapes authzid from gs2 header" {
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
+            defer if (res.authzid) |az| allocator.free(az);
             try std.testing.expectEqualStrings("alice", res.identity);
+            try std.testing.expectEqualStrings("CN=alice,OU=eng", res.authzid.?);
         },
         else => return error.TestUnexpectedResult,
     }

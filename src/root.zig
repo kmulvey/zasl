@@ -389,7 +389,9 @@ test "OAUTHBEARER end-to-end through tagged unions" {
     switch (result) {
         .success => |res| {
             defer allocator.free(res.identity);
+            defer if (res.authzid) |az| allocator.free(az);
             try testing.expectEqualStrings("alice", res.identity);
+            try testing.expectEqualStrings("admin", res.authzid.?);
         },
         else => return error.TestUnexpectedResult,
     }
